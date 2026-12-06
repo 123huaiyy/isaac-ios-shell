@@ -40,9 +40,11 @@
 
 void isaac_guest_call(uint32_t va, CpuState *restrict cpu);
 void isaac_guest_longjmp(CpuState *restrict cpu);
+#if !defined(ISAAC_DUAL_DYLIB) || defined(ISAAC_LIFTED_MODULE)
 extern uint32_t g_guest_call_esp;
 extern const uint32_t g_dva[];
 extern const uint32_t g_ndispatch;
+#endif
 
 #define EH_MAGIC_LO 0x19930520u
 #define EH_MAGIC_HI 0x19930522u

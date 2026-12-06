@@ -50,7 +50,9 @@ extern uint8_t *recomp_mem_base;
  * matching L_ label.  Defined in dispatch_tbl.c. Needed by every profile
  * (the --fast build has no MEM_CHECK but still re-enters). */
 struct CpuState;
+#if !defined(ISAAC_DUAL_DYLIB) || defined(ISAAC_LIFTED_MODULE)
 extern uint32_t g_reentry_eip;
+#endif
 
 /* host fastpath (scripts/recomp/host/src/host_fastpath.c; lift_patches.py WRAP_PATCHES) */
 int  isaac_fastpath_mode(void);

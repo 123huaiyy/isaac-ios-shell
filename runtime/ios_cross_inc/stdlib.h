@@ -16,6 +16,9 @@ void *realloc(void *ptr, size_t size);
 void  free(void *ptr);
 char *getenv(const char *name);
 int   abs(int j);
+int   atoi(const char *str);
+long  strtol(const char *restrict str, char **restrict endptr, int base);
+unsigned long strtoul(const char *restrict str, char **restrict endptr, int base);
 
 #ifdef __cplusplus
 }

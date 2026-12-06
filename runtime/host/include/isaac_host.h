@@ -566,6 +566,25 @@ void     isaac_gamestate_load_reject(uint32_t site_va, const char *what);
 uint32_t isaac_gamestate_rejects(void);
 void     isaac_gamestate_reset_rejects(void);
 
+#if defined(ISAAC_DUAL_DYLIB) && !defined(ISAAC_LIFTED_MODULE)
+extern uint32_t *g_reentry_eip_ptr;
+extern uint32_t *g_guest_call_esp_ptr;
+extern const uint32_t *g_dva_ptr;
+extern uint32_t g_ndispatch_val;
+#ifndef g_reentry_eip
+#define g_reentry_eip    (*g_reentry_eip_ptr)
+#endif
+#ifndef g_guest_call_esp
+#define g_guest_call_esp (*g_guest_call_esp_ptr)
+#endif
+#ifndef g_dva
+#define g_dva            g_dva_ptr
+#endif
+#ifndef g_ndispatch
+#define g_ndispatch      g_ndispatch_val
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

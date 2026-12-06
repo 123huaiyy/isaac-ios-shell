@@ -637,9 +637,11 @@ static void slice_job(unsigned i, CpuState *restrict cpu) {
     extern void isaac_guest_jmp_save(void *dst);
     extern void isaac_guest_jmp_restore(const void *src);
     extern uint32_t recomp_jmp_pending;
+#if !defined(ISAAC_DUAL_DYLIB) || defined(ISAAC_LIFTED_MODULE)
     extern uint32_t g_reentry_eip;
-    extern struct CpuState *recomp_last_cpu;
     extern uint32_t g_guest_call_esp;
+#endif
+    extern struct CpuState *recomp_last_cpu;
     {
         jmp_buf guest_saved;
         const uint32_t guest_esp_saved = g_guest_call_esp;   /* round 95 */

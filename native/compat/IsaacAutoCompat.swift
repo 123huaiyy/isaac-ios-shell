@@ -666,6 +666,20 @@ public final class IsaacAutoCompatEngine {
         let original = text
         var fixes = 0
 
+        // Extract optional gfxroot="..." / anm2root="..." prefix used by Isaac XMLs (items.xml, entities2.xml, costumes2.xml)
+        var roots: [String] = ["", "resources/", "resources/gfx/"]
+        if let rootRx = try? NSRegularExpression(pattern: #"\b(?:gfxroot|anm2root)="([^"]+)""#, options: [.caseInsensitive]) {
+            for rm in rootRx.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                if let r = Range(rm.range(at: 1), in: text) {
+                    var pref = String(text[r]).replacingOccurrences(of: "\\", with: "/")
+                    while pref.hasPrefix("/") { pref.removeFirst() }
+                    if !pref.isEmpty && !pref.hasSuffix("/") { pref += "/" }
+                    roots.insert("resources/" + pref, at: 0)
+                    roots.insert(pref, at: 0)
+                }
+            }
+        }
+
         let pat = #"(Path|gfx|anm2path|Source|FileName)="([^"]+)""#
         guard let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { return 0 }
         let matches = rx.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed()
@@ -679,14 +693,17 @@ public final class IsaacAutoCompatEngine {
                              .replacingOccurrences(of: "\\", with: "/")
                 while fixed.contains("//") { fixed = fixed.replacingOccurrences(of: "//", with: "/") }
             }
-            // Try matching relative to resources/ or root
             let low = fixed.lowercased()
-            if let exact = lowerToActualRel[low] {
-                fixed = exact
-            } else if let exactRes = lowerToActualRel["resources/" + low] {
-                fixed = String(exactRes.dropFirst("resources/".count))
-            } else if let exactGfx = lowerToActualRel["resources/gfx/" + low] {
-                fixed = String(exactGfx.dropFirst("resources/gfx/".count))
+            for prefix in roots {
+                let pLow = prefix.lowercased()
+                if let exact = lowerToActualRel[pLow + low] {
+                    if prefix.isEmpty {
+                        fixed = exact
+                    } else if exact.count > prefix.count {
+                        fixed = String(exact.dropFirst(prefix.count))
+                    }
+                    break
+                }
             }
             if fixed != raw {
                 text.replaceSubrange(valRange, with: fixed)

@@ -346,7 +346,9 @@ static inline void cpu_init_fast(CpuState *cpu) {
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdlib.h>
+#if !defined(ISAAC_DUAL_DYLIB) || defined(ISAAC_LIFTED_MODULE)
 extern uint32_t g_guest_call_esp;
+#endif
 extern void isaac_guest_jmp_save(void *dst);
 extern void isaac_guest_jmp_restore(const void *src);
 

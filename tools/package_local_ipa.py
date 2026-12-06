@@ -83,6 +83,10 @@ def main() -> int:
         zin.extractall(STAGE_DIR)
 
     app_dir = STAGE_DIR / "Payload" / "Isaac.app"
+    # Remove shell-only _CodeSignature/CodeResources so it doesn't conflict with added game resources/lifted dylib
+    stale_cs = app_dir / "_CodeSignature"
+    if stale_cs.exists():
+        shutil.rmtree(stale_cs)
     fw_dir = app_dir / "Frameworks"
     fw_dir.mkdir(parents=True, exist_ok=True)
 

@@ -255,7 +255,6 @@ security set-keychain-settings -lut 21600 "$TMP_KC"
 security unlock-keychain -p ci_pass "$TMP_KC"
 security list-keychains -d user -s "$TMP_KC" "${ORIG_KCS[@]}"
 security import "$SIGN_TMP/sign.p12" -k "$TMP_KC" -P ci_p12 -T /usr/bin/codesign
-security import "$SIGN_TMP/ca.crt" -k "$TMP_KC" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci_pass "$TMP_KC" >/dev/null
 CERT_HASH="$(openssl x509 -in "$SIGN_TMP/leaf.crt" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
 

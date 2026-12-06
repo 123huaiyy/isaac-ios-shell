@@ -154,10 +154,11 @@ final class IsaacAppViewModel: ObservableObject {
         compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: false)
 
         let bundleURL = Bundle.main.bundleURL
+        let bundledGameData = bundleURL.appendingPathComponent("GameData", isDirectory: true)
         let fm = FileManager.default
         hasSegsFile = fm.fileExists(atPath: bundleURL.appendingPathComponent("isaac.segs.bin").path)
             || fm.fileExists(atPath: docsIsaac.appendingPathComponent("isaac.segs.bin").path)
-        hasResourcesDir = fm.fileExists(atPath: bundleURL.appendingPathComponent("resources").path)
+        hasResourcesDir = fm.fileExists(atPath: bundledGameData.appendingPathComponent("resources").path)
             || fm.fileExists(atPath: docsIsaac.appendingPathComponent("resources").path)
         let fwDylib = Bundle.main.privateFrameworksURL?.appendingPathComponent("libisaac_lifted.dylib").path ?? ""
         hasLiftedDylib = (!fwDylib.isEmpty && fm.fileExists(atPath: fwDylib))
@@ -207,8 +208,12 @@ final class IsaacAppViewModel: ObservableObject {
             return
         }
 
-        let gameDir = FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("resources").path)
-            ? bundleURL.path
+        // Apple iOS forbids a top-level .app/resources directory (CFBundle treats it as a
+        // macOS/NeXT Resources bundle and fails before main()). Bundled PC resources live under
+        // GameData/resources/ so CFBundle stays a clean flat iOS app bundle.
+        let bundledGameData = bundleURL.appendingPathComponent("GameData", isDirectory: true)
+        let gameDir = FileManager.default.fileExists(atPath: bundledGameData.appendingPathComponent("resources").path)
+            ? bundledGameData.path
             : docsIsaac.path
 
         if !isaac_bridge_load_lifted_dylib(nil, &errBuf, Int32(errBuf.count)) {

@@ -5,8 +5,8 @@ directly onto a verbatim copy of the verified macOS `xcodebuild` Shell IPA:
     (Isaac, Info.plist, Assets.car, LaunchScreen.storyboardc, AppIcon CgBI PNGs,
      _CodeSignature/CodeResources, Frameworks/libisaac_host.dylib, rgon_mod/)
   - Outputs BOTH:
-      1. dist/Isaac-Engine-Test-v5b.ipa (~22 MiB: Shell + libisaac_lifted.dylib + isaac.segs.bin)
-      2. dist/Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa (~1.50 GiB: Full game with resources/)
+      1. dist/Isaac-Engine-Test-v6.ipa (~24 MiB: Shell + libisaac_lifted.dylib + isaac.segs.bin)
+      2. dist/Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa (~1.50 GiB: Full game with GameData/resources/)
   - Strips all PC/macOS/Linux native binaries (.so/.dll/.dylib/.exe, linux32/, linux64/)
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ SHELL_IPA = ROOT / "out" / "ci" / "Isaac-iOS-Shell-unsigned.ipa"
 LIFTED_DYLIB = ROOT / "work" / "v19720" / "ios_out" / "libisaac_lifted.dylib"
 SEGS_BIN = ROOT / "work" / "v19720" / "host" / "isaac.segs.bin"
 DIST_DIR = ROOT / "dist"
-ENGINE_TEST_IPA = DIST_DIR / "Isaac-Engine-Test-v5b.ipa"
+ENGINE_TEST_IPA = DIST_DIR / "Isaac-Engine-Test-v6.ipa"
 FINAL_IPA = DIST_DIR / "Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa"
 
 STORE_EXTS = {".a", ".png", ".ogg", ".ogv", ".jpg", ".jpeg", ".zip", ".mp4", ".wav"}
@@ -79,18 +79,24 @@ def main() -> int:
     eng_mb = ENGINE_TEST_IPA.stat().st_size / (1024.0 * 1024.0)
     print(f"[OK]  Built {ENGINE_TEST_IPA.name} ({eng_mb:.2f} MiB) in {time.time() - t0:.1f}s!")
 
-    # 2. Build Full IPA (~1.50 GiB) by copying Engine Test IPA & appending clean resources/ (ZERO foreign Mach-O!)
-    print(f"[ipa] 2/3 Appending Repentance+ v1.9.7.20 resources/ -> {FINAL_IPA.name}...")
+    # 2. Build Full IPA (~1.50 GiB) by copying Engine Test IPA & appending clean GameData/resources/
+    #    CRITICAL Apple iOS CFBundle rule: NEVER create a top-level Payload/Isaac.app/resources/
+    #    (or Resources/) directory! CoreFoundation _CFBundleGetBundleVersionForURL matches
+    #    "Resources" case-insensitively and misclassifies the flat iOS .app as a legacy wrapped
+    #    bundle, causing instant crash before main()! Placing assets in GameData/resources/ keeps
+    #    the .app root 100% Apple-compliant while preserving the exact PC resources/ subtree.
+    print(f"[ipa] 2/3 Appending Repentance+ v1.9.7.20 GameData/resources/ -> {FINAL_IPA.name}...")
     shutil.copy2(ENGINE_TEST_IPA, FINAL_IPA)
     res_root = GAME_DIR / "resources"
     added_files = 0
     added_bytes = 0
     with zipfile.ZipFile(FINAL_IPA, "a", allowZip64=True) as zf:
-        append_dir_entry(zf, "Payload/Isaac.app/resources/", res_root.stat().st_mtime)
+        append_dir_entry(zf, "Payload/Isaac.app/GameData/", res_root.stat().st_mtime)
+        append_dir_entry(zf, "Payload/Isaac.app/GameData/resources/", res_root.stat().st_mtime)
         dirs = [p for p in sorted(res_root.rglob("*")) if p.is_dir() and not should_skip_resource(p.relative_to(res_root), True)]
         for d in dirs:
             rel = d.relative_to(res_root).as_posix()
-            append_dir_entry(zf, f"Payload/Isaac.app/resources/{rel}/", d.stat().st_mtime)
+            append_dir_entry(zf, f"Payload/Isaac.app/GameData/resources/{rel}/", d.stat().st_mtime)
 
         for p in sorted(res_root.rglob("*")):
             if p.is_dir():
@@ -105,7 +111,7 @@ def main() -> int:
                 if hdr in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
                     print(f"[FAIL] Foreign Mach-O leaked into resources/: {p}", file=sys.stderr)
                     return 1
-            arcname = f"Payload/Isaac.app/resources/{rel_p.as_posix()}"
+            arcname = f"Payload/Isaac.app/GameData/resources/{rel_p.as_posix()}"
             comp = zipfile.ZIP_STORED if p.suffix.lower() in STORE_EXTS else zipfile.ZIP_DEFLATED
             added_bytes += append_file(zf, p, arcname, 0o100644, comp)
             added_files += 1
@@ -123,10 +129,16 @@ def main() -> int:
         "Payload/Isaac.app/Frameworks/libisaac_lifted.dylib",
         "Payload/Isaac.app/isaac.segs.bin",
         "Payload/Isaac.app/rgon_mod/rgon.lua",
-        "Payload/Isaac.app/resources/packed/repentance.a",
+        "Payload/Isaac.app/GameData/resources/packed/repentance.a",
     ]
     with zipfile.ZipFile(FINAL_IPA, "r") as zchk:
         names = set(zchk.namelist())
+        for n in names:
+            parts = n.split("/")
+            if len(parts) >= 3 and parts[0] == "Payload" and parts[1] == "Isaac.app":
+                if parts[2].lower() == "resources":
+                    print(f"[FAIL] Forbidden top-level iOS .app/resources entry: {n}", file=sys.stderr)
+                    return 1
         for r in required:
             if r not in names:
                 print(f"[FAIL] Missing entry: {r}", file=sys.stderr)

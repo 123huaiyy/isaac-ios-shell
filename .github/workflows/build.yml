@@ -1,0 +1,51 @@
+name: Build Isaac-iOS Shell (ARM64 No-JIT)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-shell:
+    runs-on: macos-15
+    steps:
+      - name: Checkout open-source iOS runtime & shell
+        uses: actions/checkout@v4
+
+      - name: Verify zero copyrighted game files in repo
+        run: |
+          if find . -maxdepth 4 \( -name '*.exe' -o -name '*.segs.bin' -o -name 'lifted_*.c' -o -name '*.a' -o -name 'libisaac_lifted.dylib' \) | grep -q .; then
+            echo "ERROR: Copyrighted game artifact detected in repository!"
+            exit 1
+          fi
+          echo "Copyright firewall check passed."
+
+      - name: Run IsaacAutoCompat 8-pass unit tests (macOS Swift host)
+        run: |
+          chmod +x scripts/test_autocompat_host.sh scripts/build_ios.sh
+          bash scripts/test_autocompat_host.sh
+
+      - name: Build arm64 iOS 16+ shell IPA & .tbd cross-link stubs
+        run: |
+          bash scripts/build_ios.sh
+
+      - name: Verify Mach-O arm64 outputs
+        run: |
+          file out/build_ios/Payload/Isaac.app/Isaac
+          file out/build_ios/Payload/Isaac.app/Frameworks/libisaac_host.dylib
+          otool -L out/build_ios/Payload/Isaac.app/Isaac
+          head -n 20 out/ios-cross-sdk/libisaac_host.tbd
+
+      - name: Upload Isaac-iOS-Shell-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Isaac-iOS-Shell-unsigned
+          path: out/Isaac-iOS-Shell-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload ios-cross-sdk (.tbd stubs + exports)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-cross-sdk
+          path: out/ios-cross-sdk/
+          if-no-files-found: error

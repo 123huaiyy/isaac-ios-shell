@@ -1,0 +1,651 @@
+/* platform_native.c -- Native 64-bit host platform layer (iOS arm64 + Windows x64).
+ *
+ * Replaces all Emscripten/JS runtime bridges with direct native implementations:
+ *   1. 512 MiB contiguous 32-bit guest arena (recomp_mem_base) with hardware null guard.
+ *   2. Disk-backed case-insensitive VFS + pread windowing + persistent saves/mod data.
+ *   3. Native keyboard, touch virtual controller, and 4-slot XInput / GCController state.
+ *   4. Runtime GLSL Desktop -> GLES 3.0 / GLSL ES 1.00 shader auto-fixer for PC mods.
+ *   5. High-precision monotonic clock, frame pacing, and clean host/lifted module binding.
+ */
+#include "isaac_host.h"
+#include "isaac_v19720_addrs.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#  include <direct.h>
+#  include <io.h>
+#else
+#  include <dirent.h>
+#  include <fcntl.h>
+#  include <mach/mach_time.h>
+#  include <pthread.h>
+#  include <sys/mman.h>
+#  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <sys/sysctl.h>
+#  endif
+#endif
+
+/* ---- 1. 512 MiB contiguous guest memory arena ---------------------------- */
+
+#define ISAAC_ARENA_TOTAL_BYTES  (512u * 1024u * 1024u) /* 0x20000000 */
+#define ISAAC_NULL_GUARD_BYTES   (4u * 1024u * 1024u)   /* [0x00000000, 0x00400000) */
+
+uint8_t *recomp_mem_base = NULL;
+static int g_arena_ready = 0;
+static int g_image_loaded = 0;
+static volatile int g_stop_requested = 0;
+
+int isaac_image_is_loaded(void) { return g_image_loaded; }
+
+int isaac_native_arena_init(void) {
+    if (g_arena_ready && recomp_mem_base) return 1;
+#if defined(_WIN32)
+    /* Reserve 512 MiB, commit [0x00400000 .. 0x1FF00000) lazily/upfront; leave [0..4 MiB) reserved (faults on NULL). */
+    uint8_t *base = (uint8_t *)VirtualAlloc(NULL, ISAAC_ARENA_TOTAL_BYTES, MEM_RESERVE, PAGE_NOACCESS);
+    if (!base) {
+        fprintf(stderr, "[isaac][arena] FATAL: VirtualAlloc reserve 512 MiB failed (%lu)\n", GetLastError());
+        return 0;
+    }
+    size_t commit_len = (size_t)ISAAC_GUARD_VA - ISAAC_NULL_GUARD_BYTES;
+    if (!VirtualAlloc(base + ISAAC_NULL_GUARD_BYTES, commit_len, MEM_COMMIT, PAGE_READWRITE)) {
+        fprintf(stderr, "[isaac][arena] FATAL: VirtualAlloc commit failed (%lu)\n", GetLastError());
+        VirtualFree(base, 0, MEM_RELEASE);
+        return 0;
+    }
+    /* Commit guard page as RW initially so guard pattern can be armed, or leave NOACCESS */
+    VirtualAlloc(base + ISAAC_GUARD_VA, ISAAC_GUARD_SIZE, MEM_COMMIT, PAGE_READWRITE);
+    recomp_mem_base = base;
+#else
+    /* iOS/macOS arm64: mmap 512 MiB anonymous (demand-paged, zero physical RAM until touched!) */
+    void *base = mmap(NULL, ISAAC_ARENA_TOTAL_BYTES, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (base == MAP_FAILED) {
+        fprintf(stderr, "[isaac][arena] FATAL: mmap 512 MiB failed (errno=%d)\n", errno);
+        return 0;
+    }
+    /* Hardware null-pointer guard on [0x00000000, 0x00400000) */
+    mprotect(base, ISAAC_NULL_GUARD_BYTES, PROT_NONE);
+    recomp_mem_base = (uint8_t *)base;
+#endif
+    g_arena_ready = 1;
+    fprintf(stderr, "[isaac][arena] 512 MiB guest arena ready @ %p (heap 0x%08x..0x%08x, %u MiB)\n",
+            (void *)recomp_mem_base, ISAAC_HEAP_VA, ISAAC_HEAP_VA + ISAAC_HEAP_SIZE,
+            ISAAC_HEAP_SIZE >> 20);
+    return 1;
+}
+
+int isaac_place_image(const uint8_t *blob, uint32_t len) {
+    if (!isaac_native_arena_init()) return -10;
+    if (len < 16 || memcmp(blob, "ISMG", 4) != 0) return -1;
+    uint32_t ver = 0, count = 0, base = 0;
+    memcpy(&ver, blob + 4, 4);
+    memcpy(&count, blob + 8, 4);
+    memcpy(&base, blob + 12, 4);
+    if (ver != 1) return -2;
+    const uint8_t *idx = blob + 16;
+    const uint8_t *body = idx + (size_t)count * 8;
+    /* Zero entire PE image virtual span first (BSS tail) */
+    memset(isaac_g(ISAAC_IMAGE_BASE), 0, ISAAC_IMAGE_SIZE);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t va = 0, n = 0;
+        memcpy(&va, idx + 8 * i, 4);
+        memcpy(&n, idx + 8 * i + 4, 4);
+        if (va < ISAAC_IMAGE_BASE || (uint64_t)va + n > ISAAC_IMAGE_END) return -3;
+        if (body + n > blob + len) return -4;
+        memcpy(isaac_g(va), body, n);
+        body += n;
+    }
+    g_image_loaded = 1;
+    return (int)count;
+}
+
+int isaac_place_image_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "[isaac][arena] cannot open image file: %s\n", path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 64 * 1024 * 1024) { fclose(f); return -2; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return -3; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    int rc = (got == (size_t)sz) ? isaac_place_image(buf, (uint32_t)sz) : -4;
+    free(buf);
+    return rc;
+}
+
+#define GUARD_PAT 0xA5C3D200u
+void isaac_guard_arm(void) {
+    if (!recomp_mem_base) return;
+    uint32_t *p = (uint32_t *)isaac_g(ISAAC_GUARD_VA);
+    uint32_t n = ISAAC_GUARD_SIZE / 4u;
+    for (uint32_t i = 0; i < n; ++i) p[i] = GUARD_PAT ^ i;
+}
+uint32_t isaac_guard_check(void) {
+    if (!recomp_mem_base) return 0;
+    const uint32_t *p = (const uint32_t *)isaac_g(ISAAC_GUARD_VA);
+    uint32_t n = ISAAC_GUARD_SIZE / 4u, bad = 0;
+    for (uint32_t i = 0; i < n; ++i) if (p[i] != (GUARD_PAT ^ i)) ++bad;
+    return bad;
+}
+
+/* ---- 2. Timing, exit, sleep ---------------------------------------------- */
+
+double isaac_native_now_ms(void) {
+#if defined(_WIN32)
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+#elif defined(__APPLE__)
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    uint64_t t = mach_absolute_time();
+    return (double)t * ((double)tb.numer / (double)tb.denom) / 1e6;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+#endif
+}
+
+void isaac_native_sleep_ms(unsigned ms) {
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    usleep((useconds_t)ms * 1000u);
+#endif
+}
+
+static void (*g_exit_cb)(int status) = NULL;
+void isaac_native_set_exit_cb(void (*cb)(int)) { g_exit_cb = cb; }
+void isaac_native_request_stop(void) { g_stop_requested = 1; }
+int  isaac_native_stop_requested(void) { return g_stop_requested; }
+
+void isaac_native_exit(int status) {
+    fprintf(stderr, "[isaac][native] exit(%d) requested\n", status);
+    if (g_exit_cb) { g_exit_cb(status); return; }
+    exit(status);
+}
+
+/* ---- 3. Disk-backed VFS hooks (lazy read, windowed pread, persist) ------- */
+
+extern int isaac_fs_seed_lazy(const char *path, uint32_t len);
+extern int isaac_fs_seed_lazy_ranged(const char *path, uint32_t len);
+typedef int (*isaac_fs_lazy_reader)(const char *src, uint8_t *dst, uint32_t len);
+typedef int (*isaac_fs_lazy_preader)(const char *src, uint8_t *dst, uint32_t off, uint32_t len);
+typedef int (*isaac_fs_persist_fn)(const char *key, const char *src, const uint8_t *data, uint32_t len);
+typedef int (*isaac_fs_unlink_fn)(const char *key, const char *src);
+extern void isaac_fs_set_lazy_reader(isaac_fs_lazy_reader fn);
+extern void isaac_fs_set_lazy_preader(isaac_fs_lazy_preader fn);
+extern void isaac_fs_set_persist_hooks(isaac_fs_persist_fn p, isaac_fs_unlink_fn u);
+
+/* Map virtual seed keys ("resources/packed/repentance.a", "mods/foo/main.lua", etc.)
+ * to real host filesystem paths for zero-RAM pread streaming. */
+typedef struct {
+    char *vpath;
+    char *hpath;
+    uint32_t size;
+} native_vmap_t;
+
+static native_vmap_t *g_vmap = NULL;
+static uint32_t g_vmap_n = 0, g_vmap_cap = 0;
+static char g_docs_root[1024];
+static char g_bundle_root[1024];
+
+static void vmap_add(const char *vpath, const char *hpath, uint32_t size) {
+    if (g_vmap_n == g_vmap_cap) {
+        uint32_t ncap = g_vmap_cap ? g_vmap_cap * 2u : 1024u;
+        native_vmap_t *nv = (native_vmap_t *)realloc(g_vmap, (size_t)ncap * sizeof(*nv));
+        if (!nv) return;
+        g_vmap = nv; g_vmap_cap = ncap;
+    }
+    g_vmap[g_vmap_n].vpath = strdup(vpath);
+    g_vmap[g_vmap_n].hpath = strdup(hpath);
+    g_vmap[g_vmap_n].size = size;
+    ++g_vmap_n;
+}
+
+static const char *vmap_find(const char *vpath) {
+    if (!vpath) return NULL;
+    char norm[1024];
+    size_t n = 0;
+    const char *p = vpath;
+    while (*p == '/' || *p == '\\') ++p;
+    if (p[0] == '.' && (p[1] == '/' || p[1] == '\\')) p += 2;
+    while (*p && n + 1 < sizeof(norm)) {
+        char c = *p++;
+        if (c == '\\') c = '/';
+        if (c == '/' && n > 0 && norm[n - 1] == '/') continue;
+        norm[n++] = c;
+    }
+    norm[n] = 0;
+    /* Exact / case-insensitive lookup (reverse order so newer mods/docs override bundle) */
+    for (int i = (int)g_vmap_n - 1; i >= 0; --i) {
+        const char *a = g_vmap[i].vpath, *b = norm;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        if (*a == 0 && *b == 0) return g_vmap[i].hpath;
+    }
+    return NULL;
+}
+
+const char *isaac_native_resolve_host_path(const char *path, char *out, size_t cap) {
+    if (!path || !*path) return path;
+    /* 1. Try our mounted case-insensitive virtual map (covers resources/, mods/, data/, saves/) */
+    const char *hp = vmap_find(path);
+    if (hp) {
+        snprintf(out, cap, "%s", hp);
+        return out;
+    }
+    /* 2. Try direct host path if already exists */
+    FILE *f = fopen(path, "rb");
+    if (f) { fclose(f); return path; }
+    /* 3. Try relative to docs_root then bundle_root */
+    char norm[1024];
+    size_t n = 0;
+    const char *p = path;
+    while (*p == '/' || *p == '\\') ++p;
+    if (p[0] == '.' && (p[1] == '/' || p[1] == '\\')) p += 2;
+    while (*p && n + 1 < sizeof(norm)) {
+        char c = *p++;
+        norm[n++] = (c == '\\') ? '/' : c;
+    }
+    norm[n] = 0;
+    if (g_docs_root[0]) {
+        snprintf(out, cap, "%s/%s", g_docs_root, norm);
+        f = fopen(out, "rb");
+        if (f) { fclose(f); return out; }
+    }
+    if (g_bundle_root[0]) {
+        snprintf(out, cap, "%s/%s", g_bundle_root, norm);
+        f = fopen(out, "rb");
+        if (f) { fclose(f); return out; }
+    }
+    return path;
+}
+
+static int native_disk_read(const char *src, uint8_t *dst, uint32_t len) {
+    const char *hp = vmap_find(src);
+    if (!hp) hp = src;
+    FILE *f = fopen(hp, "rb");
+    if (!f) return 0;
+    size_t got = fread(dst, 1, len, f);
+    fclose(f);
+    return got == len ? 1 : 0;
+}
+
+static int native_disk_pread(const char *src, uint8_t *dst, uint32_t off, uint32_t len) {
+    const char *hp = vmap_find(src);
+    if (!hp) hp = src;
+#if defined(_WIN32)
+    FILE *f = fopen(hp, "rb");
+    if (!f) return -1;
+    if (_fseeki64(f, (int64_t)off, SEEK_SET) != 0) { fclose(f); return -1; }
+    size_t got = fread(dst, 1, len, f);
+    fclose(f);
+    return (int)got;
+#else
+    int fd = open(hp, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t got = pread(fd, dst, len, (off_t)off);
+    close(fd);
+    return got >= 0 ? (int)got : -1;
+#endif
+}
+
+static void mkdirs_for_file(const char *fullpath) {
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", fullpath);
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/' || *p == '\\') {
+            char c = *p; *p = 0;
+#if defined(_WIN32)
+            _mkdir(tmp);
+#else
+            mkdir(tmp, 0755);
+#endif
+            *p = c;
+        }
+    }
+}
+
+static void build_persist_path(const char *key, const char *src, char *out, size_t cap) {
+    const char *rel = (src && src[0]) ? src : key;
+    while (*rel == '/' || *rel == '\\') ++rel;
+    /* Strip virtual C: drive prefix if present */
+    if ((rel[0] == 'c' || rel[0] == 'C') && rel[1] == ':') {
+        rel += 2;
+        while (*rel == '/' || *rel == '\\') ++rel;
+    }
+    snprintf(out, cap, "%s/%s", g_docs_root[0] ? g_docs_root : ".", rel);
+    for (char *p = out; *p; ++p) if (*p == '\\') *p = '/';
+}
+
+static int native_disk_persist(const char *key, const char *src, const uint8_t *data, uint32_t len) {
+    char full[1024];
+    build_persist_path(key, src, full, sizeof(full));
+    mkdirs_for_file(full);
+    FILE *f = fopen(full, "wb");
+    if (!f) return 0;
+    size_t w = len ? fwrite(data, 1, len, f) : 0;
+    fclose(f);
+    if (w == len) {
+        vmap_add((src && src[0]) ? src : key, full, len);
+        return 1;
+    }
+    return 0;
+}
+
+static int native_disk_unlink(const char *key, const char *src) {
+    char full[1024];
+    build_persist_path(key, src, full, sizeof(full));
+    return remove(full) == 0 ? 1 : 0;
+}
+
+static void seed_tree_recursive(const char *host_dir, const char *vprefix) {
+#if defined(_WIN32)
+    char pat[1024];
+    snprintf(pat, sizeof(pat), "%s\\*", host_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        char hchild[1024], vchild[1024];
+        snprintf(hchild, sizeof(hchild), "%s\\%s", host_dir, fd.cFileName);
+        if (vprefix && vprefix[0])
+            snprintf(vchild, sizeof(vchild), "%s/%s", vprefix, fd.cFileName);
+        else
+            snprintf(vchild, sizeof(vchild), "%s", fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            seed_tree_recursive(hchild, vchild);
+        } else {
+            uint32_t sz = fd.nFileSizeLow;
+            vmap_add(vchild, hchild, sz);
+            if (sz >= (4u << 20))
+                isaac_fs_seed_lazy_ranged(vchild, sz);
+            else
+                isaac_fs_seed_lazy(vchild, sz);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(host_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char hchild[1024], vchild[1024];
+        snprintf(hchild, sizeof(hchild), "%s/%s", host_dir, de->d_name);
+        if (vprefix && vprefix[0])
+            snprintf(vchild, sizeof(vchild), "%s/%s", vprefix, de->d_name);
+        else
+            snprintf(vchild, sizeof(vchild), "%s", de->d_name);
+        struct stat st;
+        if (stat(hchild, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            seed_tree_recursive(hchild, vchild);
+        } else if (S_ISREG(st.st_mode)) {
+            uint32_t sz = (uint32_t)st.st_size;
+            vmap_add(vchild, hchild, sz);
+            if (sz >= (4u << 20))
+                isaac_fs_seed_lazy_ranged(vchild, sz);
+            else
+                isaac_fs_seed_lazy(vchild, sz);
+        }
+    }
+    closedir(d);
+#endif
+}
+
+void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir) {
+    if (bundle_game_dir) snprintf(g_bundle_root, sizeof(g_bundle_root), "%s", bundle_game_dir);
+    if (docs_dir) snprintf(g_docs_root, sizeof(g_docs_root), "%s", docs_dir);
+    isaac_fs_set_lazy_reader(native_disk_read);
+    isaac_fs_set_lazy_preader(native_disk_pread);
+    isaac_fs_set_persist_hooks(native_disk_persist, native_disk_unlink);
+
+    if (bundle_game_dir && bundle_game_dir[0]) {
+        char sub[1024];
+        snprintf(sub, sizeof(sub), "%s/resources", bundle_game_dir);
+        seed_tree_recursive(sub, "resources");
+    }
+    if (docs_dir && docs_dir[0]) {
+        char sub[1024];
+        snprintf(sub, sizeof(sub), "%s/mods", docs_dir);
+        seed_tree_recursive(sub, "mods");
+        snprintf(sub, sizeof(sub), "%s/data", docs_dir);
+        seed_tree_recursive(sub, "data");
+        snprintf(sub, sizeof(sub), "%s/saves", docs_dir);
+        seed_tree_recursive(sub, "saves");
+        /* Also seed root options.ini / persistentgamedata*.dat if present */
+        seed_tree_recursive(docs_dir, "");
+    }
+    fprintf(stderr, "[isaac][vfs] mounted %u native files (bundle=%s, docs=%s)\n",
+            g_vmap_n, g_bundle_root, g_docs_root);
+}
+
+/* ---- 4. Native Input / Touch / XInput 4-slot State ----------------------- */
+
+typedef struct {
+    uint16_t buttons;
+    uint8_t  lt, rt;
+    int16_t  lx, ly, rx, ry;
+    int      connected;
+} isaac_pad_state_t;
+
+static isaac_pad_state_t g_pads[4];
+static uint8_t g_keys[512];
+static void (*g_rumble_cb)(int slot, uint16_t left, uint16_t right) = NULL;
+static int g_max_frames = 0; /* >0 for headless smoke test frame limit */
+static int g_frame_count = 0;
+
+void isaac_native_set_max_frames(int n) { g_max_frames = n; }
+int  isaac_native_get_frame_count(void) { return g_frame_count; }
+void isaac_native_note_frame(void) { ++g_frame_count; }
+void isaac_native_set_rumble_cb(void (*cb)(int, uint16_t, uint16_t)) { g_rumble_cb = cb; }
+
+void isaac_native_set_key(int vk, int down) {
+    if (vk >= 0 && vk < 512) g_keys[vk] = down ? 1u : 0u;
+}
+
+void isaac_native_set_pad(int slot, int connected, uint16_t buttons,
+                          uint8_t lt, uint8_t rt,
+                          int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
+    if (slot < 0 || slot >= 4) return;
+    g_pads[slot].connected = connected;
+    g_pads[slot].buttons = buttons;
+    g_pads[slot].lt = lt;
+    g_pads[slot].rt = rt;
+    g_pads[slot].lx = lx;
+    g_pads[slot].ly = ly;
+    g_pads[slot].rx = rx;
+    g_pads[slot].ry = ry;
+}
+
+static uint32_t g_xi_pkt = 1;
+static uint32_t vk_to_scancode(int vk, int *ext) {
+    *ext = 0;
+    switch (vk) {
+        case 0x1B: return 0x01; /* ESC */
+        case 0x09: return 0x0F; /* TAB */
+        case 0x0D: return 0x1C; /* RETURN */
+        case 0x20: return 0x39; /* SPACE */
+        case 0x57: return 0x11; /* W */
+        case 0x41: return 0x1E; /* A */
+        case 0x53: return 0x1F; /* S */
+        case 0x44: return 0x20; /* D */
+        case 0x45: return 0x12; /* E */
+        case 0x51: return 0x10; /* Q */
+        case 0x52: return 0x13; /* R */
+        case 0x4C: return 0x26; /* L (MCM) */
+        case 0x71: return 0x3C; /* F2 (EID) */
+        case 0xC0: return 0x29; /* OEM_3 (~ Console) */
+        case 0xA2: return 0x1D; /* LCONTROL */
+        case 0x26: *ext = 1; return 0x48; /* UP */
+        case 0x28: *ext = 1; return 0x50; /* DOWN */
+        case 0x25: *ext = 1; return 0x4B; /* LEFT */
+        case 0x27: *ext = 1; return 0x4D; /* RIGHT */
+        default:   return 0x39;
+    }
+}
+
+extern void isaac_input_key(uint32_t vk, uint32_t scancode, int extended, int down);
+void isaac_native_pump_keys(void) {
+    static uint8_t prev[512];
+    for (int vk = 1; vk < 256; ++vk) {
+        if (g_keys[vk] != prev[vk]) {
+            int ext = 0;
+            uint32_t sc = vk_to_scancode(vk, &ext);
+            isaac_input_key((uint32_t)vk, sc, ext, g_keys[vk] ? 1 : 0);
+            prev[vk] = g_keys[vk];
+        }
+    }
+}
+
+/* Hooks called by host_shims_win.c and host_shims_xinput.c */
+int isaac_input_poll_js(int frame, int32_t *out) {
+    (void)frame; (void)out;
+    isaac_native_pump_keys();
+    return 0;
+}
+
+int isaac_xinput_state_js(int slot, uint8_t *out) {
+    if (slot < 0 || slot >= 4 || !g_pads[slot].connected || !out) return 0;
+    memset(out, 0, 16);
+    uint32_t pkt = ++g_xi_pkt;
+    memcpy(out + 0, &pkt, 4);                  /* dwPacketNumber */
+    memcpy(out + 4, &g_pads[slot].buttons, 2); /* wButtons */
+    out[6] = g_pads[slot].lt;                  /* bLeftTrigger */
+    out[7] = g_pads[slot].rt;                  /* bRightTrigger */
+    memcpy(out + 8,  &g_pads[slot].lx, 2);     /* sThumbLX */
+    memcpy(out + 10, &g_pads[slot].ly, 2);     /* sThumbLY */
+    memcpy(out + 12, &g_pads[slot].rx, 2);     /* sThumbRX */
+    memcpy(out + 14, &g_pads[slot].ry, 2);     /* sThumbRY */
+    return 1;
+}
+
+void isaac_xinput_rumble_js(int slot, int left, int right) {
+    if (g_rumble_cb) g_rumble_cb(slot, (uint16_t)left, (uint16_t)right);
+}
+
+int isaac_editfile_js(int slot) { (void)slot; return 0; }
+void isaac_preload_emit_js(const char *json) { (void)json; }
+int  isaac_preload_sync_drip_js(int a, int b) { (void)a; (void)b; return 0; }
+
+/* Frame present / yield hooks (overridden weakly by ios_gl_eagl.mm on iOS) */
+__attribute__((weak)) void isaac_present_js(const uint8_t *px, int w, int h) {
+    (void)px; (void)w; (void)h;
+    ++g_frame_count;
+    if (g_max_frames > 0 && g_frame_count >= g_max_frames) {
+        fprintf(stderr, "[isaac][native] reached max_frames=%d, stopping cleanly\n", g_max_frames);
+        isaac_native_exit(0);
+    }
+}
+
+__attribute__((weak)) int isaac_wants_frame_js(unsigned n) { (void)n; return 0; }
+
+__attribute__((weak)) double isaac_device_memory_gb_js(void) {
+#if defined(__APPLE__)
+    uint64_t mem = 0;
+    size_t sz = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &sz, NULL, 0) == 0 && mem > 0)
+        return (double)mem / (1024.0 * 1024.0 * 1024.0);
+#endif
+    return 6.0;
+}
+
+__attribute__((weak)) void isaac_readpixels_stack_js(int x, int y, int w, int h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
+
+__attribute__((weak)) int isaac_native_gl_create_context(void) { return 1; }
+__attribute__((weak)) int isaac_native_gl_make_current(int ctx) { (void)ctx; return 1; }
+
+/* Weak audio backend hooks (strongly overridden by ios_audio_engine.mm on iOS) */
+__attribute__((weak)) void isaac_audio_js_init(int trace, double max_lead) { (void)trace; (void)max_lead; }
+__attribute__((weak)) void isaac_audio_js_buffer(uint32_t id, const uint8_t *pcm, uint32_t bytes, int ch, int bits, int rate) { (void)id;(void)pcm;(void)bytes;(void)ch;(void)bits;(void)rate; }
+__attribute__((weak)) void isaac_audio_js_buffer_f32(uint32_t id, const float *c0, const float *c1, uint32_t frames, int rate) { (void)id;(void)c0;(void)c1;(void)frames;(void)rate; }
+__attribute__((weak)) void isaac_audio_js_queue(uint32_t src, uint32_t buf) { (void)src;(void)buf; }
+__attribute__((weak)) void isaac_audio_js_unqueue(uint32_t src, uint32_t n) { (void)src;(void)n; }
+__attribute__((weak)) void isaac_audio_js_play(uint32_t src, uint32_t buf, float g, float p, int loop, float off) { (void)src;(void)buf;(void)g;(void)p;(void)loop;(void)off; }
+__attribute__((weak)) void isaac_audio_js_stop(uint32_t src) { (void)src; }
+__attribute__((weak)) void isaac_audio_js_clear(uint32_t src) { (void)src; }
+__attribute__((weak)) void isaac_audio_js_delete(uint32_t src) { (void)src; }
+__attribute__((weak)) void isaac_audio_js_gain(uint32_t src, float g) { (void)src;(void)g; }
+__attribute__((weak)) void isaac_audio_js_pitch(uint32_t src, float p) { (void)src;(void)p; }
+__attribute__((weak)) void isaac_audio_js_drop(uint32_t id) { (void)id; }
+__attribute__((weak)) int  isaac_audio_js_state(void) { return 1; }
+__attribute__((weak)) int  isaac_audio_js_stat(int w) { (void)w; return 0; }
+
+/* ---- 5. Runtime GLSL Desktop -> GLES 3.0 / GLSL ES 1.00 Mod Shader Fixer -- */
+
+char *isaac_fix_glsl_for_gles(const char *src, int is_fragment) {
+    if (!src) return NULL;
+    size_t len = strlen(src);
+    /* Quick check: strip desktop `#version 110/120/130/330` and ensure precision in fragment shaders */
+    size_t cap = len + 256;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    size_t pos = 0;
+
+    int has_precision = (strstr(src, "precision ") != NULL);
+    if (is_fragment && !has_precision) {
+        const char *hdr = "precision highp float;\nprecision highp int;\n";
+        size_t hl = strlen(hdr);
+        memcpy(out + pos, hdr, hl);
+        pos += hl;
+    }
+
+    const char *p = src;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t llen = nl ? (size_t)(nl - p + 1) : strlen(p);
+        /* Skip `#version 110` / `#version 120` / `#version 130` / `#version 330 compatibility` */
+        const char *trim = p;
+        while (trim < p + llen && (*trim == ' ' || *trim == '\t')) ++trim;
+        if (strncmp(trim, "#version", 8) == 0 && strstr(trim, "es") == NULL) {
+            /* Comment out incompatible desktop version line so GLES compiles as GLSL ES 1.00 */
+            if (pos + 4 >= cap) { cap *= 2; out = (char *)realloc(out, cap); }
+            out[pos++] = '/'; out[pos++] = '/';
+        }
+        if (pos + llen + 16 >= cap) { cap = (pos + llen + 256) * 2; out = (char *)realloc(out, cap); }
+        memcpy(out + pos, p, llen);
+        pos += llen;
+        p += llen;
+    }
+    out[pos] = '\0';
+    return out;
+}
+
+/* ---- 6. Boot entrypoints ------------------------------------------------- */
+
+int isaac_run_boot(int verbose) {
+    isaac_boot_opts o;
+    memset(&o, 0, sizeof(o));
+    o.apply_relocations = 0;
+    o.run_tls_callbacks = 1;
+    o.run_initterms = 1;
+    o.verbose = verbose;
+    return isaac_boot_init(&o);
+}
+
+int isaac_run_main(void) {
+    return isaac_boot_call_main(0, 0);
+}

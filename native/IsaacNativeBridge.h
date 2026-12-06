@@ -1,0 +1,43 @@
+#ifndef ISAAC_NATIVE_BRIDGE_H
+#define ISAAC_NATIVE_BRIDGE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Lifecycle & dlopen loader for Frameworks/libisaac_lifted.dylib
+bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int err_cap);
+void isaac_bridge_attach_gl_layer(void *caeagl_layer);
+void isaac_bridge_mark_surface_dirty(void);
+void isaac_bridge_set_target_fps(int fps);
+
+// Starts the statically recompiled Repentance+ v1.9.7.20 engine on a dedicated background thread
+bool isaac_bridge_start_engine(const char *segs_path,
+                               const char *bundle_game_dir,
+                               const char *docs_isaac_dir,
+                               char *err_buf,
+                               int err_cap);
+void isaac_bridge_request_stop(void);
+bool isaac_bridge_is_running(void);
+int  isaac_bridge_frame_count(void);
+
+// Input bridge (Virtual touch buttons/sticks + keyboard + GCController slots 0..3)
+void isaac_bridge_set_key(int vk, bool down);
+void isaac_bridge_tap_key(int vk, int hold_ms);
+void isaac_bridge_set_touch_pad(uint16_t buttons, uint8_t lt, uint8_t rt,
+                                int16_t lx, int16_t ly, int16_t rx, int16_t ry);
+void isaac_bridge_start_controller_monitor(void);
+bool isaac_bridge_has_physical_controller(void);
+
+// EOS Co-op bridge (LAN Wi-Fi broadcast + optional Relay server room code)
+void isaac_bridge_coop_configure(const char *nickname, const char *relay_host, uint16_t relay_port, const char *room_code);
+int  isaac_bridge_coop_status_json(char *out_buf, int out_cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ISAAC_NATIVE_BRIDGE_H */

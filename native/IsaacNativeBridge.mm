@@ -1,6 +1,9 @@
 /* IsaacNativeBridge.mm -- Objective-C++ bridge connecting SwiftUI / UIKit / GCController /
- * CoreHaptics to libisaac_host.dylib and dynamically loaded Frameworks/libisaac_lifted.dylib.
- * Includes full boot-log capture + POSIX signal & ObjC exception crash reporter on iOS.
+ * CoreHaptics to dynamically loaded Frameworks/libisaac_host.dylib & libisaac_lifted.dylib.
+ *
+ * ZERO compile-time LC_LOAD_DYLIB dependency on libisaac_host.dylib so the main Isaac
+ * executable launches as a 100% pure Apple UIKit/SwiftUI app on standard iOS, TrollStore,
+ * and LiveContainer (single-app + Multitask), and reports any dylib dlopen error on screen.
  */
 #import "IsaacNativeBridge.h"
 
@@ -19,32 +22,51 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-extern "C" {
-/* Host runtime exports (from libisaac_host.dylib) */
-extern int  isaac_place_image_file(const char *path);
-extern void isaac_guard_arm(void);
-extern void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir);
-extern int  isaac_run_boot(int verbose);
-extern int  isaac_run_main(void);
-extern void isaac_native_request_stop(void);
-extern int  isaac_native_get_frame_count(void);
-extern void isaac_native_set_key(int vk, int down);
-extern void isaac_native_set_pad(int slot, int connected, uint16_t buttons,
-                                 uint8_t lt, uint8_t rt,
-                                 int16_t lx, int16_t ly, int16_t rx, int16_t ry);
-extern void isaac_native_set_rumble_cb(void (*cb)(int, uint16_t, uint16_t));
-extern void isaac_ios_attach_layer(void *caeagl_layer_ptr);
-extern void isaac_ios_mark_surface_dirty(void);
-extern void isaac_ios_set_target_fps(int fps);
-extern void isaac_coop_set_nickname(const char *name);
-extern void isaac_coop_set_relay(const char *host, uint16_t port, const char *room_code);
-extern int  isaac_coop_get_status(char *buf, int cap);
-extern uint32_t recomp_cur_va;
-
+typedef int  (*fn_isaac_place_image_file)(const char *path);
+typedef void (*fn_isaac_guard_arm)(void);
+typedef void (*fn_isaac_native_mount_dirs)(const char *bundle_game_dir, const char *docs_dir);
+typedef int  (*fn_isaac_run_boot)(int verbose);
+typedef int  (*fn_isaac_run_main)(void);
+typedef void (*fn_isaac_native_request_stop)(void);
+typedef int  (*fn_isaac_native_get_frame_count)(void);
+typedef void (*fn_isaac_native_set_key)(int vk, int down);
+typedef void (*fn_isaac_native_set_pad)(int slot, int connected, uint16_t buttons,
+                                        uint8_t lt, uint8_t rt,
+                                        int16_t lx, int16_t ly, int16_t rx, int16_t ry);
+typedef void (*fn_isaac_native_set_rumble_cb)(void (*cb)(int, uint16_t, uint16_t));
+typedef void (*fn_isaac_ios_attach_layer)(void *caeagl_layer_ptr);
+typedef void (*fn_isaac_ios_mark_surface_dirty)(void);
+typedef void (*fn_isaac_ios_set_target_fps)(int fps);
+typedef void (*fn_isaac_coop_set_nickname)(const char *name);
+typedef void (*fn_isaac_coop_set_relay)(const char *host, uint16_t port, const char *room_code);
+typedef int  (*fn_isaac_coop_get_status)(char *buf, int cap);
 typedef void (*isaac_lifted_register_fn)(void);
-}
 
+struct HostAPI {
+    fn_isaac_place_image_file       place_image_file;
+    fn_isaac_guard_arm              guard_arm;
+    fn_isaac_native_mount_dirs      mount_dirs;
+    fn_isaac_run_boot               run_boot;
+    fn_isaac_run_main               run_main;
+    fn_isaac_native_request_stop    request_stop;
+    fn_isaac_native_get_frame_count get_frame_count;
+    fn_isaac_native_set_key         set_key;
+    fn_isaac_native_set_pad         set_pad;
+    fn_isaac_native_set_rumble_cb   set_rumble_cb;
+    fn_isaac_ios_attach_layer       attach_layer;
+    fn_isaac_ios_mark_surface_dirty mark_surface_dirty;
+    fn_isaac_ios_set_target_fps     set_target_fps;
+    fn_isaac_coop_set_nickname      coop_set_nickname;
+    fn_isaac_coop_set_relay         coop_set_relay;
+    fn_isaac_coop_get_status        coop_get_status;
+    uint32_t                       *p_recomp_cur_va;
+};
+
+static HostAPI g_host = {};
+static void *g_host_handle = NULL;
 static void *g_lifted_handle = NULL;
+static void *g_pending_gl_layer = NULL;
+static int   g_pending_target_fps = 60;
 static volatile bool g_engine_running = false;
 static pthread_t g_engine_thread;
 static bool g_controller_monitor_started = false;
@@ -65,7 +87,7 @@ static void isaac_bridge_ctor_probe(void) {
             NSString *logDir = [docs.firstObject stringByAppendingPathComponent:@"Isaac/logs"];
             [[NSFileManager defaultManager] createDirectoryAtPath:logDir withIntermediateDirectories:YES attributes:nil error:nil];
             NSString *p = [logDir stringByAppendingPathComponent:@"ios_ctor.log"];
-            NSString *msg = [NSString stringWithFormat:@"Loaded OK! bundle=%@\n", [NSBundle mainBundle].bundlePath];
+            NSString *msg = [NSString stringWithFormat:@"v4 ctor OK! bundle=%@\n", [NSBundle mainBundle].bundlePath];
             [msg writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
     }
@@ -84,6 +106,8 @@ static void isaac_crash_signal_handler(int sig, siginfo_t *info, void *uap) {
         fd = open(g_crash_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     }
     if (fd >= 0) {
+        uint32_t cur_va = g_host.p_recomp_cur_va ? *g_host.p_recomp_cur_va : 0u;
+        int frames = g_host.get_frame_count ? g_host.get_frame_count() : 0;
         char buf[512];
         int n = snprintf(buf, sizeof(buf),
                          "SIGNAL %d (code=%d, addr=%p)\nStage: %s\nGuest VA: 0x%08x\nFrames: %d\n\nBacktrace:\n",
@@ -91,15 +115,14 @@ static void isaac_crash_signal_handler(int sig, siginfo_t *info, void *uap) {
                          info ? info->si_code : 0,
                          info ? info->si_addr : NULL,
                          g_boot_stage,
-                         (unsigned)recomp_cur_va,
-                         isaac_native_get_frame_count());
+                         (unsigned)cur_va,
+                         frames);
         if (n > 0) (void)write(fd, buf, (size_t)n);
         void *bt[48];
         int nbt = backtrace(bt, 48);
         if (nbt > 0) backtrace_symbols_fd(bt, nbt, fd);
         close(fd);
     }
-    /* Re-raise default handler so iOS generates standard .ips report too */
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -117,6 +140,7 @@ static void isaac_objc_exception_handler(NSException *ex) {
 
 /* Physical GCController polling -> XInput slots 0..3 */
 static void poll_physical_controllers(void) {
+    if (!g_host.set_pad) return;
     NSArray<GCController *> *ctrls = [GCController controllers];
     if (ctrls.count == 0) return;
     int slot = 0;
@@ -145,7 +169,7 @@ static void poll_physical_controllers(void) {
         int16_t ly = (int16_t)(gp.leftThumbstick.yAxis.value * 32767.0f);
         int16_t rx = (int16_t)(gp.rightThumbstick.xAxis.value * 32767.0f);
         int16_t ry = (int16_t)(gp.rightThumbstick.yAxis.value * 32767.0f);
-        isaac_native_set_pad(slot, 1, btns, lt, rt, lx, ly, rx, ry);
+        g_host.set_pad(slot, 1, btns, lt, rt, lx, ly, rx, ry);
         ++slot;
     }
 }
@@ -170,10 +194,16 @@ static void *engine_thread_entry(void *arg) {
         if (g_docs_dir[0]) {
             chdir(g_docs_dir);
         }
-        isaac_native_set_rumble_cb(ios_rumble_callback);
+        if (g_host.set_rumble_cb) g_host.set_rumble_cb(ios_rumble_callback);
+        if (g_pending_gl_layer && g_host.attach_layer) {
+            g_host.attach_layer(g_pending_gl_layer);
+        }
+        if (g_host.set_target_fps) {
+            g_host.set_target_fps(g_pending_target_fps);
+        }
 
         set_stage("1/5 映射 512 MiB 内存与 isaac.segs.bin");
-        int placed = isaac_place_image_file(g_segs_path);
+        int placed = g_host.place_image_file ? g_host.place_image_file(g_segs_path) : -99;
         if (placed < 0) {
             char msg[256];
             snprintf(msg, sizeof(msg), "失败: isaac_place_image_file(%d)", placed);
@@ -183,11 +213,11 @@ static void *engine_thread_entry(void *arg) {
         }
 
         set_stage("2/5 初始化内存保护页与磁盘 VFS");
-        isaac_guard_arm();
-        isaac_native_mount_dirs(g_bundle_dir, g_docs_dir);
+        if (g_host.guard_arm) g_host.guard_arm();
+        if (g_host.mount_dirs) g_host.mount_dirs(g_bundle_dir, g_docs_dir);
 
         set_stage("3/5 运行 Win32 CRT / TLS / 静态构造 (v1.9.7.20)");
-        int brc = isaac_run_boot(1);
+        int brc = g_host.run_boot ? g_host.run_boot(1) : -99;
         if (brc != 1) {
             char msg[256];
             snprintf(msg, sizeof(msg), "失败: isaac_run_boot 返回 %d", brc);
@@ -197,7 +227,7 @@ static void *engine_thread_entry(void *arg) {
         }
 
         set_stage("4/5 进入 Repentance+ v1.9.7.20 主循环 (OpenGL ES 3.0)");
-        int mrc = isaac_run_main();
+        int mrc = g_host.run_main ? g_host.run_main() : -99;
         char endmsg[128];
         snprintf(endmsg, sizeof(endmsg), "主循环已退出 (rc=%d)", mrc);
         set_stage(endmsg);
@@ -236,10 +266,11 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
     snprintf(g_boot_log_path, sizeof(g_boot_log_path), "%s/ios_boot.log", logsDir.UTF8String);
     snprintf(g_crash_log_path, sizeof(g_crash_log_path), "%s/last_crash.txt", logsDir.UTF8String);
 
-    /* Redirect stderr to persistent ios_boot.log so all C/GL/Lua logs are readable on-device */
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v4) ===\n");
+    fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
+    fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
 
     NSSetUncaughtExceptionHandler(&isaac_objc_exception_handler);
@@ -266,11 +297,81 @@ void isaac_bridge_clear_last_crash(void) {
     if (g_crash_log_path[0]) remove(g_crash_log_path);
 }
 
-bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int err_cap) {
-    if (g_lifted_handle) return true;
-    set_stage("0/5 加载 ARM64 libisaac_lifted.dylib");
+bool isaac_bridge_load_host_dylib(char *err_buf, int err_cap) {
+    if (g_host_handle) return true;
+    set_stage("0a/5 加载运行时 libisaac_host.dylib");
 
-    /* Build candidate search order supporting Standard iOS, TrollStore, AND LiveContainer! */
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    NSString *fwPath = [NSBundle mainBundle].privateFrameworksPath;
+    if (fwPath.length > 0) {
+        [cands addObject:[fwPath stringByAppendingPathComponent:@"libisaac_host.dylib"]];
+    }
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    if (bundlePath.length > 0) {
+        [cands addObject:[bundlePath stringByAppendingPathComponent:@"Frameworks/libisaac_host.dylib"]];
+    }
+    [cands addObject:@"@loader_path/Frameworks/libisaac_host.dylib"];
+    [cands addObject:@"@rpath/libisaac_host.dylib"];
+
+    const char *lastErr = "dlopen libisaac_host.dylib failed";
+    for (NSString *cand in cands) {
+        fprintf(stderr, "[IsaacBridge] dlopen host trying: %s\n", cand.UTF8String);
+        fflush(stderr);
+        void *h = dlopen(cand.UTF8String, RTLD_NOW | RTLD_GLOBAL);
+        if (h) {
+            g_host.place_image_file   = (fn_isaac_place_image_file)dlsym(h, "isaac_place_image_file");
+            g_host.guard_arm          = (fn_isaac_guard_arm)dlsym(h, "isaac_guard_arm");
+            g_host.mount_dirs         = (fn_isaac_native_mount_dirs)dlsym(h, "isaac_native_mount_dirs");
+            g_host.run_boot           = (fn_isaac_run_boot)dlsym(h, "isaac_run_boot");
+            g_host.run_main           = (fn_isaac_run_main)dlsym(h, "isaac_run_main");
+            g_host.request_stop       = (fn_isaac_native_request_stop)dlsym(h, "isaac_native_request_stop");
+            g_host.get_frame_count    = (fn_isaac_native_get_frame_count)dlsym(h, "isaac_native_get_frame_count");
+            g_host.set_key            = (fn_isaac_native_set_key)dlsym(h, "isaac_native_set_key");
+            g_host.set_pad            = (fn_isaac_native_set_pad)dlsym(h, "isaac_native_set_pad");
+            g_host.set_rumble_cb      = (fn_isaac_native_set_rumble_cb)dlsym(h, "isaac_native_set_rumble_cb");
+            g_host.attach_layer       = (fn_isaac_ios_attach_layer)dlsym(h, "isaac_ios_attach_layer");
+            g_host.mark_surface_dirty = (fn_isaac_ios_mark_surface_dirty)dlsym(h, "isaac_ios_mark_surface_dirty");
+            g_host.set_target_fps     = (fn_isaac_ios_set_target_fps)dlsym(h, "isaac_ios_set_target_fps");
+            g_host.coop_set_nickname  = (fn_isaac_coop_set_nickname)dlsym(h, "isaac_coop_set_nickname");
+            g_host.coop_set_relay     = (fn_isaac_coop_set_relay)dlsym(h, "isaac_coop_set_relay");
+            g_host.coop_get_status    = (fn_isaac_coop_get_status)dlsym(h, "isaac_coop_get_status");
+            g_host.p_recomp_cur_va    = (uint32_t *)dlsym(h, "recomp_cur_va");
+
+            if (!g_host.place_image_file || !g_host.run_boot || !g_host.run_main) {
+                lastErr = "libisaac_host.dylib loaded but required symbols missing";
+                fprintf(stderr, "[IsaacBridge] %s\n", lastErr);
+                fflush(stderr);
+                continue;
+            }
+            g_host_handle = h;
+            if (g_pending_gl_layer && g_host.attach_layer) {
+                g_host.attach_layer(g_pending_gl_layer);
+            }
+            if (g_host.set_target_fps) {
+                g_host.set_target_fps(g_pending_target_fps);
+            }
+            fprintf(stderr, "[IsaacBridge] dlopen host OK: %s\n", cand.UTF8String);
+            fflush(stderr);
+            return true;
+        }
+        const char *e = dlerror();
+        if (e) {
+            lastErr = e;
+            fprintf(stderr, "[IsaacBridge] dlopen host failed for %s: %s\n", cand.UTF8String, e);
+            fflush(stderr);
+        }
+    }
+    if (err_buf && err_cap > 0) snprintf(err_buf, (size_t)err_cap, "%s", lastErr);
+    return false;
+}
+
+bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int err_cap) {
+    if (!g_host_handle) {
+        if (!isaac_bridge_load_host_dylib(err_buf, err_cap)) return false;
+    }
+    if (g_lifted_handle) return true;
+    set_stage("0b/5 加载 ARM64 libisaac_lifted.dylib");
+
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
     if (dylib_path && dylib_path[0]) {
         [cands addObject:[NSString stringWithUTF8String:dylib_path]];
@@ -283,26 +384,27 @@ bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int e
         if (bundlePath.length > 0) {
             [cands addObject:[bundlePath stringByAppendingPathComponent:@"Frameworks/libisaac_lifted.dylib"]];
         }
+        [cands addObject:@"@loader_path/Frameworks/libisaac_lifted.dylib"];
         [cands addObject:@"@rpath/libisaac_lifted.dylib"];
     }
 
-    const char *lastErr = "dlopen failed";
+    const char *lastErr = "dlopen libisaac_lifted.dylib failed";
     for (NSString *cand in cands) {
-        fprintf(stderr, "[IsaacBridge] dlopen trying: %s\n", cand.UTF8String);
+        fprintf(stderr, "[IsaacBridge] dlopen lifted trying: %s\n", cand.UTF8String);
         fflush(stderr);
         void *h = dlopen(cand.UTF8String, RTLD_NOW | RTLD_GLOBAL);
         if (h) {
             isaac_lifted_register_fn reg = (isaac_lifted_register_fn)dlsym(h, "isaac_lifted_module_register");
             if (reg) reg();
             g_lifted_handle = h;
-            fprintf(stderr, "[IsaacBridge] dlopen OK: %s (reg=%p)\n", cand.UTF8String, (void *)reg);
+            fprintf(stderr, "[IsaacBridge] dlopen lifted OK: %s (reg=%p)\n", cand.UTF8String, (void *)reg);
             fflush(stderr);
             return true;
         }
         const char *e = dlerror();
         if (e) {
             lastErr = e;
-            fprintf(stderr, "[IsaacBridge] dlopen failed for %s: %s\n", cand.UTF8String, e);
+            fprintf(stderr, "[IsaacBridge] dlopen lifted failed for %s: %s\n", cand.UTF8String, e);
             fflush(stderr);
         }
     }
@@ -310,9 +412,19 @@ bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int e
     return false;
 }
 
-void isaac_bridge_attach_gl_layer(void *caeagl_layer) { isaac_ios_attach_layer(caeagl_layer); }
-void isaac_bridge_mark_surface_dirty(void)            { isaac_ios_mark_surface_dirty(); }
-void isaac_bridge_set_target_fps(int fps)             { isaac_ios_set_target_fps(fps); }
+void isaac_bridge_attach_gl_layer(void *caeagl_layer) {
+    g_pending_gl_layer = caeagl_layer;
+    if (g_host.attach_layer) g_host.attach_layer(caeagl_layer);
+}
+
+void isaac_bridge_mark_surface_dirty(void) {
+    if (g_host.mark_surface_dirty) g_host.mark_surface_dirty();
+}
+
+void isaac_bridge_set_target_fps(int fps) {
+    g_pending_target_fps = fps;
+    if (g_host.set_target_fps) g_host.set_target_fps(fps);
+}
 
 bool isaac_bridge_start_engine(const char *segs_path,
                                const char *bundle_game_dir,
@@ -321,6 +433,9 @@ bool isaac_bridge_start_engine(const char *segs_path,
                                int err_cap) {
     if (g_engine_running) return true;
     if (docs_isaac_dir && docs_isaac_dir[0]) isaac_bridge_setup_logging(docs_isaac_dir);
+    if (!g_host_handle) {
+        if (!isaac_bridge_load_host_dylib(err_buf, err_cap)) return false;
+    }
     if (!g_lifted_handle) {
         if (!isaac_bridge_load_lifted_dylib(NULL, err_buf, err_cap)) return false;
     }
@@ -330,7 +445,6 @@ bool isaac_bridge_start_engine(const char *segs_path,
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    /* Give lifted C execution a generous 8 MiB native stack (deep Lua/re-entry recursion) */
     pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
     int rc = pthread_create(&g_engine_thread, &attr, engine_thread_entry, NULL);
     pthread_attr_destroy(&attr);
@@ -342,31 +456,35 @@ bool isaac_bridge_start_engine(const char *segs_path,
     return true;
 }
 
-void isaac_bridge_request_stop(void)  { isaac_native_request_stop(); }
+void isaac_bridge_request_stop(void)  { if (g_host.request_stop) g_host.request_stop(); }
 bool isaac_bridge_is_running(void)    { return g_engine_running; }
-int  isaac_bridge_frame_count(void)   { return isaac_native_get_frame_count(); }
+int  isaac_bridge_frame_count(void)   { return g_host.get_frame_count ? g_host.get_frame_count() : 0; }
 int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap) {
     if (!out_buf || out_cap <= 1) return 0;
     return snprintf(out_buf, (size_t)out_cap, "%s", g_boot_stage);
 }
 
-void isaac_bridge_set_key(int vk, bool down) { isaac_native_set_key(vk, down ? 1 : 0); }
+void isaac_bridge_set_key(int vk, bool down) {
+    if (g_host.set_key) g_host.set_key(vk, down ? 1 : 0);
+}
 
 void isaac_bridge_tap_key(int vk, int hold_ms) {
-    isaac_native_set_key(vk, 1);
+    if (!g_host.set_key) return;
+    g_host.set_key(vk, 1);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold_ms > 0 ? hold_ms : 60) * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        isaac_native_set_key(vk, 0);
+        if (g_host.set_key) g_host.set_key(vk, 0);
     });
 }
 
 void isaac_bridge_set_touch_pad(uint16_t buttons, uint8_t lt, uint8_t rt,
                                 int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
+    if (!g_host.set_pad) return;
     if ([GCController controllers].count > 0) {
         poll_physical_controllers();
         return;
     }
-    isaac_native_set_pad(0, 1, buttons, lt, rt, lx, ly, rx, ry);
+    g_host.set_pad(0, 1, buttons, lt, rt, lx, ly, rx, ry);
 }
 
 void isaac_bridge_start_controller_monitor(void) {
@@ -385,12 +503,18 @@ bool isaac_bridge_has_physical_controller(void) {
 }
 
 void isaac_bridge_coop_configure(const char *nickname, const char *relay_host, uint16_t relay_port, const char *room_code) {
-    isaac_coop_set_nickname(nickname);
-    isaac_coop_set_relay(relay_host, relay_port, room_code);
+    if (g_host.coop_set_nickname) g_host.coop_set_nickname(nickname);
+    if (g_host.coop_set_relay) g_host.coop_set_relay(relay_host, relay_port, room_code);
 }
 
 int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
-    return isaac_coop_get_status(out_buf, out_cap);
+    if (!g_host.coop_get_status) {
+        if (out_buf && out_cap > 2) {
+            return snprintf(out_buf, (size_t)out_cap, "{\"connected\":false,\"peers\":0}");
+        }
+        return 0;
+    }
+    return g_host.coop_get_status(out_buf, out_cap);
 }
 
 } /* extern "C" */

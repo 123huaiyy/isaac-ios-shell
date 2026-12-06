@@ -32,6 +32,17 @@ STORE_EXTS = {".a", ".png", ".ogg", ".ogv", ".jpg", ".jpeg", ".zip", ".mp4", ".w
 def add_dir_to_zip(zf: zipfile.ZipFile, base_dir: Path, rel_root: Path) -> tuple[int, int]:
     files = 0
     total_bytes = 0
+    # Emit explicit Unix directory entries first (matching Xcode / macOS zip -r)
+    dirs = [base_dir] + [p for p in sorted(base_dir.rglob("*")) if p.is_dir()]
+    for d in dirs:
+        arcdir = d.relative_to(rel_root).as_posix().rstrip("/") + "/"
+        zi = zipfile.ZipInfo(arcdir)
+        st = d.stat()
+        zi.date_time = time.localtime(st.st_mtime)[:6]
+        zi.create_system = 3  # Unix
+        zi.external_attr = (0o40755 << 16) | 0x10
+        zf.writestr(zi, b"", compress_type=zipfile.ZIP_STORED)
+
     for p in sorted(base_dir.rglob("*")):
         if p.is_dir():
             continue

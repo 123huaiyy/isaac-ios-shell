@@ -75,7 +75,7 @@ final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        return .landscape
+        return Self.sharedModel.renderedFirstFrame ? .landscape : .allButUpsideDown
     }
 }
 
@@ -171,6 +171,16 @@ final class IsaacAppViewModel: ObservableObject {
         // Re-run AutoCompat with boot sentinel armed so crash-quarantine protects startup
         compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: true)
 
+        // Load Frameworks/libisaac_host.dylib FIRST (explicit dlopen with visible error reporting)
+        var errBuf = [CChar](repeating: 0, count: 1024)
+        if !isaac_bridge_load_host_dylib(&errBuf, Int32(errBuf.count)) {
+            bootError = "无法加载运行时 libisaac_host.dylib：\n\(String(cString: errBuf))"
+            engineStarted = false
+            IsaacAutoCompatEngine.shared.markBootHealthy(documentsURL: documentsURL)
+            refreshLogs()
+            return
+        }
+
         // Configure physical Bluetooth/MFi controller monitoring & saved EOS Co-op profile
         isaac_bridge_start_controller_monitor()
         let nick = UserDefaults.standard.string(forKey: "isaac.coop.nickname") ?? UIDevice.current.name
@@ -197,7 +207,6 @@ final class IsaacAppViewModel: ObservableObject {
             ? bundleURL.path
             : docsIsaac.path
 
-        var errBuf = [CChar](repeating: 0, count: 1024)
         if !isaac_bridge_load_lifted_dylib(nil, &errBuf, Int32(errBuf.count)) {
             let docsDylib = docsIsaac.appendingPathComponent("libisaac_lifted.dylib").path
             if !FileManager.default.fileExists(atPath: docsDylib) ||
@@ -288,8 +297,10 @@ struct IsaacRootView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            IsaacGLSurfaceView()
-                .ignoresSafeArea()
+            if model.engineStarted || model.renderedFirstFrame {
+                IsaacGLSurfaceView()
+                    .ignoresSafeArea()
+            }
 
             if model.renderedFirstFrame {
                 IsaacTouchOverlayView(

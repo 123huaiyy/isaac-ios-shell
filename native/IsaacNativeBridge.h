@@ -14,7 +14,8 @@ int  isaac_bridge_read_boot_log(char *out_buf, int out_cap);
 int  isaac_bridge_read_last_crash(char *out_buf, int out_cap);
 void isaac_bridge_clear_last_crash(void);
 
-// Lifecycle & dlopen loader for Frameworks/libisaac_lifted.dylib
+// Lifecycle & lazy dlopen loader for Frameworks/libisaac_host.dylib + libisaac_lifted.dylib
+bool isaac_bridge_load_host_dylib(char *err_buf, int err_cap);
 bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int err_cap);
 void isaac_bridge_attach_gl_layer(void *caeagl_layer);
 void isaac_bridge_mark_surface_dirty(void);

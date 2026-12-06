@@ -17,6 +17,7 @@ __pycache__/
 *.segs.bin
 lifted_*.c
 !runtime/lifted_module_entry.c
+!runtime/host/src/lifted_loader.c
 runtime/missing_fns_v19720.c
 lifted_decls.h
 dispatch_tbl.c

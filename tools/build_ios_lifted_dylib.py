@@ -235,7 +235,7 @@ def main() -> int:
         return v if (v % a) == 0 else v + (a - (v % a))
 
     file_len = len(raw)
-    u_new_len = cs_off + byte_align(((cs_off // 4096) + 1) * 52, 4096) + 16384
+    u_new_len = cs_off + byte_align(((cs_off // 4096) + 1) * 52, 4096) + 65536
     if linkedit_off is not None and u_new_len > file_len:
         cur_vm = struct.unpack_from("<Q", raw, linkedit_off + 32)[0]
         zsign_vm = byte_align(cur_vm + (u_new_len - file_len), 4096)

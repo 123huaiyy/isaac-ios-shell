@@ -4,6 +4,7 @@ work/
 dist/
 out/
 upstream/
+Isaac.xcodeproj/
 .venv/
 __pycache__/
 *.pyc

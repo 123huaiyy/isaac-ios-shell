@@ -1,66 +1,27 @@
 import SwiftUI
 import UIKit
-import QuartzCore
 
-// Native CAEAGLLayer surface backing OpenGL ES 3.0 rendering on iOS.
-final class IsaacGLView: UIView {
-    override class var layerClass: AnyClass { CAEAGLLayer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        commonInit()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        commonInit()
-    }
-
-    private func commonInit() {
-        isOpaque = true
-        backgroundColor = .black
-        contentScaleFactor = UIScreen.main.scale
-        if let glLayer = layer as? CAEAGLLayer {
-            glLayer.isOpaque = true
-            glLayer.contentsScale = UIScreen.main.scale
-            glLayer.drawableProperties = [
-                kEAGLDrawablePropertyRetainedBacking: false,
-                kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8,
-            ]
-            isaac_bridge_attach_gl_layer(Unmanaged.passUnretained(glLayer).toOpaque())
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if let glLayer = layer as? CAEAGLLayer {
-            glLayer.contentsScale = UIScreen.main.scale
-        }
-        isaac_bridge_mark_surface_dirty()
-    }
-}
-
+// Native CAEAGLLayer surface backing OpenGL ES 3.0 rendering on iOS (lazy-loaded in ObjC++).
 struct IsaacGLSurfaceView: UIViewRepresentable {
-    func makeUIView(context: Context) -> IsaacGLView {
-        IsaacGLView(frame: UIScreen.main.bounds)
+    func makeUIView(context: Context) -> IsaacGLHostView {
+        IsaacGLHostView(frame: UIScreen.main.bounds)
     }
 
-    func updateUIView(_ uiView: IsaacGLView, context: Context) {
+    func updateUIView(_ uiView: IsaacGLHostView, context: Context) {
         isaac_bridge_mark_surface_dirty()
     }
 }
 
-@main
-@MainActor
 @objc(IsaacAppDelegate)
 final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
-    static let sharedModel = IsaacAppViewModel()
+    static var isRenderedFirstFrame: Bool = false
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        isaac_trace_write("STEP 3: didFinishLaunching")
         return true
     }
 
@@ -69,17 +30,61 @@ final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
+        isaac_trace_write("STEP 4: configurationForConnecting")
         let cfg = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
         cfg.delegateClass = IsaacSceneDelegate.self
         return cfg
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        return Self.sharedModel.renderedFirstFrame ? .landscape : .allButUpsideDown
+        return Self.isRenderedFirstFrame ? .landscape : .allButUpsideDown
     }
 }
 
-@MainActor
+final class IsaacHostViewController: UIViewController {
+    private var hostingVC: UIViewController?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        isaac_trace_write("STEP 6: rootVC_viewDidLoad")
+        view.backgroundColor = .black
+
+        // Pure UIKit fallback banner visible instantly even before SwiftUI renders
+        let fallback = UILabel()
+        fallback.text = "以撒的结合：忏悔+ iOS 启动中…"
+        fallback.textColor = .white
+        fallback.font = .boldSystemFont(ofSize: 16)
+        fallback.textAlignment = .center
+        fallback.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(fallback)
+        NSLayoutConstraint.activate([
+            fallback.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            fallback.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+
+        let model = IsaacAppViewModel()
+        let rootView = IsaacRootView(model: model)
+            .preferredColorScheme(.dark)
+            .statusBar(hidden: true)
+        let host = UIHostingController(rootView: rootView)
+        host.view.backgroundColor = .black
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        host.didMove(toParent: self)
+        self.hostingVC = host
+        isaac_trace_write("STEP 7: swiftui_attached")
+    }
+
+    override var prefersStatusBarHidden: Bool { true }
+}
+
 @objc(IsaacSceneDelegate)
 final class IsaacSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -89,15 +94,11 @@ final class IsaacSceneDelegate: UIResponder, UIWindowSceneDelegate {
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        isaac_trace_write("STEP 5: scene_willConnect")
         guard let windowScene = scene as? UIWindowScene else { return }
-        let rootView = IsaacRootView(model: IsaacAppDelegate.sharedModel)
-            .preferredColorScheme(.dark)
-            .statusBar(hidden: true)
-        let host = UIHostingController(rootView: rootView)
-        host.view.backgroundColor = .black
         let win = UIWindow(windowScene: windowScene)
-        win.rootViewController = host
         win.backgroundColor = .black
+        win.rootViewController = IsaacHostViewController()
         win.makeKeyAndVisible()
         self.window = win
     }
@@ -113,14 +114,17 @@ final class IsaacAppViewModel: ObservableObject {
     @Published var liveBootLog: String = ""
     @Published var bootStage: String = "就绪"
     @Published var engineStarted: Bool = false
-    @Published var renderedFirstFrame: Bool = false
+    @Published var renderedFirstFrame: Bool = false {
+        didSet { IsaacAppDelegate.isRenderedFirstFrame = renderedFirstFrame }
+    }
     @Published var bootHealthyMarked: Bool = false
     @Published var targetFPS: Int = 60
     @Published var hasSegsFile: Bool = false
     @Published var hasResourcesDir: Bool = false
     @Published var hasLiftedDylib: Bool = false
 
-    let documentsURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+    let documentsURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
 
     private var preparedOnce = false
 

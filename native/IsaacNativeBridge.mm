@@ -79,20 +79,6 @@ static char g_boot_log_path[1024];
 static char g_crash_log_path[1024];
 static char g_boot_stage[256] = "就绪";
 
-__attribute__((constructor))
-static void isaac_bridge_ctor_probe(void) {
-    @autoreleasepool {
-        NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        if (docs.count > 0) {
-            NSString *logDir = [docs.firstObject stringByAppendingPathComponent:@"Isaac/logs"];
-            [[NSFileManager defaultManager] createDirectoryAtPath:logDir withIntermediateDirectories:YES attributes:nil error:nil];
-            NSString *p = [logDir stringByAppendingPathComponent:@"ios_ctor.log"];
-            NSString *msg = [NSString stringWithFormat:@"v4 ctor OK! bundle=%@\n", [NSBundle mainBundle].bundlePath];
-            [msg writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        }
-    }
-}
-
 static void set_stage(const char *s) {
     snprintf(g_boot_stage, sizeof(g_boot_stage), "%s", s ? s : "");
     fprintf(stderr, "[IsaacBridge][STAGE] %s\n", g_boot_stage);
@@ -268,7 +254,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v4) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v5 XcodeBuild) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -518,3 +504,71 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 }
 
 } /* extern "C" */
+
+/* Lazy OpenGLES CAEAGLLayer host view: ZERO compile-time OpenGLES linkage on main Isaac executable */
+@implementation IsaacGLHostView
+
++ (Class)layerClass {
+    static Class sLayerClass = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", RTLD_LAZY | RTLD_GLOBAL);
+        sLayerClass = NSClassFromString(@"CAEAGLLayer");
+        if (!sLayerClass) {
+            sLayerClass = [CALayer class];
+        }
+    });
+    return sLayerClass;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        [self isaacCommonInit];
+    }
+    return self;
+}
+
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    self = [super initWithCoder:coder];
+    if (self) {
+        [self isaacCommonInit];
+    }
+    return self;
+}
+
+- (void)isaacCommonInit {
+    self.opaque = YES;
+    self.backgroundColor = [UIColor blackColor];
+    CGFloat scale = [UIScreen mainScreen].scale;
+    self.contentScaleFactor = scale;
+    CALayer *glLayer = self.layer;
+    glLayer.opaque = YES;
+    glLayer.contentsScale = scale;
+
+    Class eaglClass = NSClassFromString(@"CAEAGLLayer");
+    if (eaglClass && [glLayer isKindOfClass:eaglClass]) {
+        NSString * __unsafe_unretained *pRetained = (NSString * __unsafe_unretained *)dlsym(RTLD_DEFAULT, "kEAGLDrawablePropertyRetainedBacking");
+        NSString * __unsafe_unretained *pColorFmt = (NSString * __unsafe_unretained *)dlsym(RTLD_DEFAULT, "kEAGLDrawablePropertyColorFormat");
+        NSString * __unsafe_unretained *pRGBA8    = (NSString * __unsafe_unretained *)dlsym(RTLD_DEFAULT, "kEAGLColorFormatRGBA8");
+        NSString *kRetained = (pRetained && *pRetained) ? *pRetained : @"EAGLDrawablePropertyRetainedBacking";
+        NSString *kColorFmt = (pColorFmt && *pColorFmt) ? *pColorFmt : @"EAGLDrawablePropertyColorFormat";
+        NSString *kRGBA8    = (pRGBA8 && *pRGBA8)       ? *pRGBA8    : @"EAGLColorFormatRGBA8";
+        NSDictionary *props = @{
+            kRetained: @NO,
+            kColorFmt: kRGBA8,
+        };
+        if ([glLayer respondsToSelector:NSSelectorFromString(@"setDrawableProperties:")]) {
+            [glLayer setValue:props forKey:@"drawableProperties"];
+        }
+        isaac_bridge_attach_gl_layer((__bridge void *)glLayer);
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.contentsScale = [UIScreen mainScreen].scale;
+    isaac_bridge_mark_surface_dirty();
+}
+
+@end

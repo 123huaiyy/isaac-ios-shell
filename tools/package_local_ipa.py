@@ -101,11 +101,29 @@ def main() -> int:
         shutil.rmtree(dst_rgon)
     shutil.copytree(RGON_MOD, dst_rgon)
 
-    print("[ipa] 4/5 Injecting Repentance+ v1.9.7.20 resources/ (packed/*.a + scripts/)...")
+    print("[ipa] 4/5 Injecting Repentance+ v1.9.7.20 resources/ (stripping PC/macOS/Linux .so/.dll binaries)...")
     dst_res = app_dir / "resources"
     if dst_res.exists():
         shutil.rmtree(dst_res)
-    shutil.copytree(GAME_DIR / "resources", dst_res)
+
+    def _ignore_desktop_binaries(src: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        for n in names:
+            nl = n.lower()
+            if nl in ("linux32", "linux64") or nl.endswith((".so", ".dll", ".dylib", ".exe")):
+                ignored.add(n)
+        return ignored
+
+    shutil.copytree(GAME_DIR / "resources", dst_res, ignore=_ignore_desktop_binaries)
+
+    # Audit: ensure ZERO foreign Mach-O binaries exist under resources/ (which break ZSign in LiveContainer 3.8.14)
+    for f in dst_res.rglob("*"):
+        if not f.is_file() or f.stat().st_size < 4:
+            continue
+        hdr = f.read_bytes()[:4]
+        if hdr in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+            print(f"[FAIL] Foreign Mach-O binary leaked into resources/: {f}", file=sys.stderr)
+            return 1
 
     print(f"[ipa] 5/5 Writing final unsigned IPA -> {FINAL_IPA}...")
     if FINAL_IPA.exists():

@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+// Raw POSIX startup breadcrumb trace ($HOME/Documents/isaac_trace.log)
+void isaac_trace_write(const char *tag);
+
 // Logging & crash signal capture (call before launching engine)
 void isaac_bridge_setup_logging(const char *docs_isaac_dir);
 int  isaac_bridge_read_boot_log(char *out_buf, int out_cap);
@@ -46,6 +49,12 @@ int  isaac_bridge_coop_status_json(char *out_buf, int out_cap);
 
 #ifdef __cplusplus
 }
+#endif
+
+#ifdef __OBJC__
+#import <UIKit/UIKit.h>
+@interface IsaacGLHostView : UIView
+@end
 #endif
 
 #endif /* ISAAC_NATIVE_BRIDGE_H */

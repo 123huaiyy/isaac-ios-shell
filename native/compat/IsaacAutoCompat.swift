@@ -672,10 +672,12 @@ public final class IsaacAutoCompatEngine {
 
         for m in matches {
             guard let valRange = Range(m.range(at: 2), in: text) else { continue }
-            var raw = String(text[valRange])
+            let raw = String(text[valRange])
             var fixed = raw
             if fixed.contains("\\") {
-                fixed = fixed.replacingOccurrences(of: "\\", with: "/")
+                fixed = fixed.replacingOccurrences(of: "\\\\", with: "/")
+                             .replacingOccurrences(of: "\\", with: "/")
+                while fixed.contains("//") { fixed = fixed.replacingOccurrences(of: "//", with: "/") }
             }
             // Try matching relative to resources/ or root
             let low = fixed.lowercased()
@@ -725,7 +727,9 @@ public final class IsaacAutoCompatEngine {
             for m in matches {
                 guard let pRange = Range(m.range(at: 3), in: text) else { continue }
                 let orig = String(text[pRange])
-                var norm = orig.replacingOccurrences(of: "\\", with: "/")
+                var norm = orig.replacingOccurrences(of: "\\\\", with: "/")
+                               .replacingOccurrences(of: "\\", with: "/")
+                while norm.contains("//") { norm = norm.replacingOccurrences(of: "//", with: "/") }
                 // Check if dot-separated or slash-separated path maps to a real .lua file with different case
                 let asSlash = norm.replacingOccurrences(of: ".", with: "/")
                 let cand = asSlash.hasSuffix(".lua") ? asSlash : (asSlash + ".lua")

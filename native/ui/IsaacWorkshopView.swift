@@ -66,11 +66,10 @@ public struct IsaacWorkshopView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showingSteamLogin) {
-                IsaacSteamSignInView {
-                    showingSteamLogin = false
-                    Task { await service.loadSteamWorkshop(order: steamOrder, query: steamQuery) }
-                }
+            .sheet(isPresented: $showingSteamLogin, onDismiss: {
+                Task { await service.loadSteamWorkshop(order: steamOrder, query: steamQuery) }
+            }) {
+                IsaacSteamSignInView()
             }
             .sheet(item: $selectedNexusMod) { mod in
                 nexusFilesSheet(for: mod)

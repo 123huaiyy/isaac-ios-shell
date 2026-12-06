@@ -29,6 +29,7 @@ COMMON_TARGET="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0"
 
 echo "[ios] 1/5 Compiling Lua 5.3.3 (33 files, LUA_EXTRASPACE=4)..."
 LUA_OBJS=()
+PIDS=()
 for src in "$ROOT_DIR"/runtime/lua-5.3.3/src/*.c; do
     base="$(basename "$src")"
     if [[ "$base" == "lua.c" || "$base" == "luac.c" ]]; then
@@ -40,13 +41,15 @@ for src in "$ROOT_DIR"/runtime/lua-5.3.3/src/*.c; do
         -I"$ROOT_DIR/runtime/lua-5.3.3/src" \
         -I"$ROOT_DIR/runtime/host/include" \
         -c "$src" -o "$obj" &
+    PIDS+=($!)
     LUA_OBJS+=("$obj")
 done
-wait
+for p in "${PIDS[@]}"; do wait "$p"; done
 echo "[ios]     Compiled ${#LUA_OBJS[@]} Lua objects."
 
 echo "[ios] 2/5 Compiling libisaac_host.dylib (native GLES3 + AVAudioEngine + Lua + EOS Co-op)..."
 HOST_OBJS=()
+PIDS=()
 for src in "$ROOT_DIR"/runtime/host/src/*.c; do
     base="$(basename "$src")"
     obj="$BUILD_DIR/obj_host/${base%.c}.o"
@@ -60,6 +63,7 @@ for src in "$ROOT_DIR"/runtime/host/src/*.c; do
         -I"$ROOT_DIR/runtime/host/include" \
         -I"$ROOT_DIR/runtime/lua-5.3.3/src" \
         -c "$src" -o "$obj" &
+    PIDS+=($!)
     HOST_OBJS+=("$obj")
 done
 for src in "$ROOT_DIR"/runtime/host/src/*.mm; do
@@ -74,9 +78,10 @@ for src in "$ROOT_DIR"/runtime/host/src/*.mm; do
         -I"$ROOT_DIR/runtime/compat_include" \
         -I"$ROOT_DIR/runtime/host/include" \
         -c "$src" -o "$obj" &
+    PIDS+=($!)
     HOST_OBJS+=("$obj")
 done
-wait
+for p in "${PIDS[@]}"; do wait "$p"; done
 echo "[ios]     Compiled ${#HOST_OBJS[@]} host runtime objects."
 
 "$CLANGXX" $COMMON_TARGET -dynamiclib \

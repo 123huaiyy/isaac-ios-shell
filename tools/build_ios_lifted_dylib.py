@@ -176,6 +176,7 @@ def main() -> int:
         "-dylib",
         "-install_name", "@rpath/libisaac_lifted.dylib",
         "-rpath", "@loader_path",
+        "-rpath", "@executable_path/Frameworks",
         "-fixup_chains",
         "-u", "_isaac_lifted_module_register",
         f"@{rsp.as_posix()}",

@@ -51,15 +51,55 @@ struct IsaacGLSurfaceView: UIViewRepresentable {
 }
 
 @main
-struct IsaacIOSApp: App {
-    @StateObject private var model = IsaacAppViewModel()
+@MainActor
+@objc(IsaacAppDelegate)
+final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+    static let sharedModel = IsaacAppViewModel()
 
-    var body: some Scene {
-        WindowGroup {
-            IsaacRootView(model: model)
-                .preferredColorScheme(.dark)
-                .statusBar(hidden: true)
-        }
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let cfg = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        cfg.delegateClass = IsaacSceneDelegate.self
+        return cfg
+    }
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        return .landscape
+    }
+}
+
+@MainActor
+@objc(IsaacSceneDelegate)
+final class IsaacSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let rootView = IsaacRootView(model: IsaacAppDelegate.sharedModel)
+            .preferredColorScheme(.dark)
+            .statusBar(hidden: true)
+        let host = UIHostingController(rootView: rootView)
+        host.view.backgroundColor = .black
+        let win = UIWindow(windowScene: windowScene)
+        win.rootViewController = host
+        win.backgroundColor = .black
+        win.makeKeyAndVisible()
+        self.window = win
     }
 }
 

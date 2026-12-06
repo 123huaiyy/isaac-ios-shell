@@ -57,6 +57,20 @@ static char g_boot_log_path[1024];
 static char g_crash_log_path[1024];
 static char g_boot_stage[256] = "就绪";
 
+__attribute__((constructor))
+static void isaac_bridge_ctor_probe(void) {
+    @autoreleasepool {
+        NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        if (docs.count > 0) {
+            NSString *logDir = [docs.firstObject stringByAppendingPathComponent:@"Isaac/logs"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:logDir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *p = [logDir stringByAppendingPathComponent:@"ios_ctor.log"];
+            NSString *msg = [NSString stringWithFormat:@"Loaded OK! bundle=%@\n", [NSBundle mainBundle].bundlePath];
+            [msg writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+    }
+}
+
 static void set_stage(const char *s) {
     snprintf(g_boot_stage, sizeof(g_boot_stage), "%s", s ? s : "");
     fprintf(stderr, "[IsaacBridge][STAGE] %s\n", g_boot_stage);

@@ -87,6 +87,7 @@ echo "[ios]     Compiled ${#HOST_OBJS[@]} host runtime objects."
 "$CLANGXX" $COMMON_TARGET -dynamiclib \
     -install_name "@rpath/libisaac_host.dylib" \
     -Wl,-rpath,@loader_path \
+    -Wl,-rpath,@executable_path/Frameworks \
     "${LUA_OBJS[@]}" "${HOST_OBJS[@]}" \
     -framework OpenGLES \
     -framework AVFoundation \
@@ -149,6 +150,7 @@ echo "[ios]     Compiling ${#SWIFT_SRCS[@]} Swift files..."
     "${SWIFT_SRCS[@]}" \
     "${APP_C_OBJS[@]}" \
     -L"$FW_DIR" -lisaac_host \
+    -Xlinker -rpath -Xlinker @loader_path/Frameworks \
     -Xlinker -rpath -Xlinker @executable_path/Frameworks \
     -framework UIKit \
     -framework SwiftUI \

@@ -254,7 +254,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v6 GameData) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v7 Landscape+GLES+MultiTouch) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -540,7 +540,8 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 - (void)isaacCommonInit {
     self.opaque = YES;
     self.backgroundColor = [UIColor blackColor];
-    CGFloat scale = [UIScreen mainScreen].scale;
+    /* Cap Retina scale at 2.0x: crisp 1080p-class pixel-art without 4096x2048 3x FBO overhead */
+    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
     self.contentScaleFactor = scale;
     CALayer *glLayer = self.layer;
     glLayer.opaque = YES;
@@ -567,7 +568,9 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.layer.contentsScale = [UIScreen mainScreen].scale;
+    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
+    self.contentScaleFactor = scale;
+    self.layer.contentsScale = scale;
     isaac_bridge_mark_surface_dirty();
 }
 

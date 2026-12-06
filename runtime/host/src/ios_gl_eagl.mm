@@ -33,11 +33,16 @@ static GLuint g_color_rb = 0;
 static GLuint g_depth_rb = 0;
 static GLint  g_backing_w = 1280;
 static GLint  g_backing_h = 720;
+static GLint  g_notified_w = 0;
+static GLint  g_notified_h = 0;
 static int    g_target_fps = 60;
 static dispatch_semaphore_t g_vsync_sem = nil;
 static CADisplayLink *g_display_link = nil;
 static volatile int g_surface_dirty = 0;
 static volatile int g_has_drawable_backing = 0;
+
+extern int  isaac_input_resize(int w, int h);
+extern void isaac_gl_invalidate_viewport(void);
 
 @interface IsaacVSyncProxy : NSObject
 - (void)onTick:(CADisplayLink *)link;
@@ -127,6 +132,13 @@ static void ios_gl_rebuild_storage(void) {
                 g_default_fbo, (int)g_backing_w, (int)g_backing_h, g_has_drawable_backing);
     }
     glViewport(0, 0, g_backing_w, g_backing_h);
+    isaac_gl_invalidate_viewport();
+    if (g_backing_w != g_notified_w || g_backing_h != g_notified_h) {
+        if (isaac_input_resize((int)g_backing_w, (int)g_backing_h)) {
+            g_notified_w = g_backing_w;
+            g_notified_h = g_backing_h;
+        }
+    }
 
     if (prev_fbo != 0 && (GLuint)prev_fbo != g_default_fbo) {
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
@@ -221,6 +233,11 @@ void isaac_ios_present_frame(void) {
     [EAGLContext setCurrentContext:g_eagl_ctx];
     if (g_surface_dirty && g_eagl_layer) {
         ios_gl_rebuild_storage();
+    } else if (g_has_drawable_backing && (g_backing_w != g_notified_w || g_backing_h != g_notified_h)) {
+        if (isaac_input_resize((int)g_backing_w, (int)g_backing_h)) {
+            g_notified_w = g_backing_w;
+            g_notified_h = g_backing_h;
+        }
     }
     isaac_web_present();
     if (g_has_drawable_backing) {

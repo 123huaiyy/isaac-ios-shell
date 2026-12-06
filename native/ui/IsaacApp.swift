@@ -15,7 +15,22 @@ struct IsaacGLSurfaceView: UIViewRepresentable {
 @objc(IsaacAppDelegate)
 final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
-    static var isRenderedFirstFrame: Bool = false
+    static var isEngineActive: Bool = false
+
+    static func requestLandscapeIfNeeded() {
+        isEngineActive = true
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            if #available(iOS 16.0, *) {
+                ws.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+            }
+            for win in ws.windows {
+                win.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                win.rootViewController?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+            }
+        }
+        UIViewController.attemptRotationToDeviceOrientation()
+    }
 
     func application(
         _ application: UIApplication,
@@ -37,7 +52,7 @@ final class IsaacAppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        return Self.isRenderedFirstFrame ? .landscape : .allButUpsideDown
+        return Self.isEngineActive ? .landscape : .allButUpsideDown
     }
 }
 
@@ -83,6 +98,11 @@ final class IsaacHostViewController: UIViewController {
     }
 
     override var prefersStatusBarHidden: Bool { true }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var prefersHomeIndicatorAutoHidden: Bool { false }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        IsaacAppDelegate.isEngineActive ? .landscape : .allButUpsideDown
+    }
 }
 
 @objc(IsaacSceneDelegate)
@@ -114,9 +134,7 @@ final class IsaacAppViewModel: ObservableObject {
     @Published var liveBootLog: String = ""
     @Published var bootStage: String = "就绪"
     @Published var engineStarted: Bool = false
-    @Published var renderedFirstFrame: Bool = false {
-        didSet { IsaacAppDelegate.isRenderedFirstFrame = renderedFirstFrame }
-    }
+    @Published var renderedFirstFrame: Bool = false
     @Published var bootHealthyMarked: Bool = false
     @Published var targetFPS: Int = 60
     @Published var hasSegsFile: Bool = false
@@ -173,6 +191,23 @@ final class IsaacAppViewModel: ObservableObject {
         bootError = nil
         engineStarted = true
 
+        // Lock landscape BEFORE starting the GL thread so Isaac initializes its
+        // viewport/FBO directly in landscape (WM_SIZE also handles any later resize).
+        IsaacAppDelegate.requestLandscapeIfNeeded()
+
+        Task { @MainActor in
+            // Wait up to 400ms for iOS orientation geometry update so CAEAGLLayer is landscape
+            for _ in 0..<16 {
+                let sz = UIScreen.main.bounds.size
+                if sz.width > sz.height { break }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            isaac_bridge_mark_surface_dirty()
+            self.startEngineAfterOrientation()
+        }
+    }
+
+    private func startEngineAfterOrientation() {
         // Re-run AutoCompat with boot sentinel armed so crash-quarantine protects startup
         compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: true)
 

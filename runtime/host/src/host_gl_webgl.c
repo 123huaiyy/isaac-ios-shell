@@ -1167,6 +1167,103 @@ GLFN(glRenderbufferStorage) {
     glRenderbufferStorage(A(0), A(1), (GLsizei)A(2), (GLsizei)A(3));
     RET0;
 }
+#if defined(ISAAC_NATIVE_GL)
+static int is_glsl_ident(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+/* Apple iOS Metal-backed OpenGL ES (AGXGLDriver) requires exact varying precision
+ * matching between vertex and fragment stages. Isaac's stock shaders pair
+ * basic_colored_textured.vs (highp varyings Color0 / TexCoord0) with fragment
+ * shaders like coloroffset_champion.fs (varying lowp vec4 Color0; varying
+ * mediump vec2 TexCoord0;), which zeroes Color0 on iOS and makes every enemy
+ * invisible (only their shadows rendered via highp coloroffset.fs appear).
+ * Promoting all standalone lowp/mediump tokens (outside preprocessor directives
+ * and comments) to highp aligns VS/FS interfaces identically across all 22+
+ * stock shaders and Workshop mod shaders. */
+static char *normalize_gles_precision(const char *src, int *promoted_out) {
+    size_t len = strlen(src);
+    size_t cap = len + len / 4 + 256;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    size_t pos = 0;
+    int promoted = 0;
+    int in_block_comment = 0;
+    const char *p = src;
+    while (*p) {
+        const char *line_end = strchr(p, '\n');
+        size_t llen = line_end ? (size_t)(line_end - p + 1) : strlen(p);
+        const char *trim = p;
+        while (trim < p + llen && (*trim == ' ' || *trim == '\t')) ++trim;
+        if (!in_block_comment && trim < p + llen && *trim == '#') {
+            if (pos + llen + 32 >= cap) { cap = (pos + llen + 256) * 2; out = (char *)realloc(out, cap); if (!out) return NULL; }
+            memcpy(out + pos, p, llen);
+            pos += llen;
+            p += llen;
+            continue;
+        }
+        const char *cur = p;
+        const char *end = p + llen;
+        int in_line_comment = 0;
+        while (cur < end) {
+            if (pos + 64 >= cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) return NULL; }
+            if (in_block_comment) {
+                if (cur + 1 < end && cur[0] == '*' && cur[1] == '/') {
+                    out[pos++] = *cur++; out[pos++] = *cur++;
+                    in_block_comment = 0;
+                } else {
+                    out[pos++] = *cur++;
+                }
+                continue;
+            }
+            if (in_line_comment) {
+                out[pos++] = *cur++;
+                continue;
+            }
+            if (cur + 1 < end && cur[0] == '/' && cur[1] == '/') {
+                in_line_comment = 1;
+                out[pos++] = *cur++; out[pos++] = *cur++;
+                continue;
+            }
+            if (cur + 1 < end && cur[0] == '/' && cur[1] == '*') {
+                in_block_comment = 1;
+                out[pos++] = *cur++; out[pos++] = *cur++;
+                continue;
+            }
+            int prev_id = (cur > p) && is_glsl_ident(cur[-1]);
+            if (!prev_id && cur + 4 <= end && memcmp(cur, "lowp", 4) == 0 &&
+                (cur + 4 == end || !is_glsl_ident(cur[4]))) {
+                memcpy(out + pos, "highp", 5);
+                pos += 5;
+                cur += 4;
+                ++promoted;
+                continue;
+            }
+            if (!prev_id && cur + 7 <= end && memcmp(cur, "mediump", 7) == 0 &&
+                (cur + 7 == end || !is_glsl_ident(cur[7]))) {
+                memcpy(out + pos, "highp", 5);
+                pos += 5;
+                cur += 7;
+                ++promoted;
+                continue;
+            }
+            /* Guard / TextureSize against 0.0 division NaN in non-short-circuiting mobile ternary ops */
+            if (cur + 14 <= end && memcmp(cur, "/ TextureSize;", 14) == 0) {
+                static const char safe_ts[] = "/ max(TextureSize, vec2(1.0));";
+                memcpy(out + pos, safe_ts, sizeof(safe_ts) - 1);
+                pos += sizeof(safe_ts) - 1;
+                cur += 14;
+                continue;
+            }
+            out[pos++] = *cur++;
+        }
+        p += llen;
+    }
+    out[pos] = '\0';
+    if (promoted_out) *promoted_out = promoted;
+    return out;
+}
+#endif
+
 GLFN(glShaderSource) {
     ENTER;
     GLuint shader = A(0);
@@ -1189,7 +1286,7 @@ GLFN(glShaderSource) {
     char *src = (char *)malloc(total + sizeof header + 16);
     if (!src) RET0;
     size_t off = 0;
-    if (frag) { memcpy(src, header, sizeof header - 1); off = sizeof header - 1; }
+    memcpy(src, header, sizeof header - 1); off = sizeof header - 1;
     for (GLsizei i = 0; i < count; i++) {
         uint32_t sva = isaac_r32(strings_va + 4u * (uint32_t)i);
         if (!sva) continue;
@@ -1203,19 +1300,30 @@ GLFN(glShaderSource) {
      * header again in that case (it would only be redundant, but keep the
      * bytes exactly the game's) */
     const char *body = src;
-    if (frag && strstr(src + sizeof header - 1, "precision ")) body = src + sizeof header - 1;
+    if (strstr(src + sizeof header - 1, "precision ")) body = src + sizeof header - 1;
     /* strip a desktop #version line */
     char *ver = strstr((char *)body, "#version");
     if (ver) { char *nl = strchr(ver, '\n'); if (nl) memmove(ver, nl + 1, strlen(nl + 1) + 1); else *ver = 0; }
     if (frag && canonical_shader_kind(body)) canonical_shader_loops((char *)body);
+#if defined(ISAAC_NATIVE_GL)
+    int promoted = 0;
+    char *norm = normalize_gles_precision(body, &promoted);
+    const GLchar *one = norm ? norm : body;
+    if (promoted > 0) {
+        isaac_log("[isaac][gl] shader %u (%s): promoted %d lowp/mediump -> highp (Apple GLES varying fix)",
+                  shader, frag ? "fragment" : "vertex", promoted);
+    }
+#else
+    char *norm = NULL;
     const GLchar *one = body;
+#endif
     glShaderSource(shader, 1, &one, NULL);
     glCompileShader(shader);
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
 #if defined(ISAAC_NATIVE_GL)
     if (!ok) {
-        char *fixed = isaac_fix_glsl_for_gles(body, frag);
+        char *fixed = isaac_fix_glsl_for_gles(one, frag);
         if (fixed) {
             const GLchar *fixed_one = fixed;
             glShaderSource(shader, 1, &fixed_one, NULL);
@@ -1232,8 +1340,9 @@ GLFN(glShaderSource) {
         buf[n < 0 ? 0 : n] = 0;
         isaac_log("[isaac][gl] shader %u (%s) failed to compile: %s", shader,
                   frag ? "fragment" : "vertex", buf);
-        isaac_log("[isaac][gl]   source head: %.300s", body);
+        isaac_log("[isaac][gl]   source head: %.300s", one);
     }
+    free(norm);
     free(src);
     RET0;
 }
@@ -1360,12 +1469,46 @@ GLFN(glVertexAttribPointer) {
     RET0;
 }
 GLFN(glVertexStream2fATI)    { ENTER; RET0; }
+void isaac_gl_invalidate_viewport(void) {
+    gls_vp_ok = 0;
+}
 GLFN(glViewport) {
     ENTER;
-    if (gls_vp_ok && gls_vp[0] == A(0) && gls_vp[1] == A(1) && gls_vp[2] == A(2) && gls_vp[3] == A(3)) { ++gls_skip_vp; RET0; }
-    gls_vp[0] = A(0); gls_vp[1] = A(1); gls_vp[2] = A(2); gls_vp[3] = A(3); gls_vp_ok = 1;
-    if (isaac_gl_batch_viewport(A(0), A(1), A(2), A(3))) RET0;
-    glViewport((GLint)A(0), (GLint)A(1), (GLsizei)A(2), (GLsizei)A(3));
+    uint32_t vx = A(0), vy = A(1), vw = A(2), vh = A(3);
+#if defined(ISAAC_NATIVE_GL)
+    if (!gls_fbo_draw_ok || gls_fbo_draw == 0u) {
+        extern void isaac_ios_get_drawable_size(int *dw, int *dh);
+        extern int  isaac_input_resize(int w, int h);
+        extern uint32_t isaac_frames_presented(void);
+        int dw = 0, dh = 0;
+        isaac_ios_get_drawable_size(&dw, &dh);
+        if (dw > 0 && dh > 0 && ((int32_t)vx + (int32_t)vw > dw + 4 || (int32_t)vy + (int32_t)vh > dh + 4)) {
+            static uint32_t last_fix_frame = 0xFFFFFFFFu;
+            uint32_t cur_f = isaac_frames_presented();
+            if (cur_f != last_fix_frame && (last_fix_frame == 0xFFFFFFFFu || cur_f - last_fix_frame >= 30u)) {
+                last_fix_frame = cur_f;
+                isaac_log("[isaac][gl] default-FBO glViewport(%d,%d,%d,%d) exceeds drawable %dx%d -> fitting & sending WM_SIZE",
+                          (int32_t)vx, (int32_t)vy, (int32_t)vw, (int32_t)vh, dw, dh);
+                isaac_input_resize(dw, dh);
+            }
+            double sx = (double)dw / (double)(vw ? vw : 1u);
+            double sy = (double)dh / (double)(vh ? vh : 1u);
+            double s = (sx < sy) ? sx : sy;
+            uint32_t fw = (uint32_t)((double)vw * s + 0.5);
+            uint32_t fh = (uint32_t)((double)vh * s + 0.5);
+            if (fw > (uint32_t)dw) fw = (uint32_t)dw;
+            if (fh > (uint32_t)dh) fh = (uint32_t)dh;
+            vx = ((uint32_t)dw - fw) / 2u;
+            vy = ((uint32_t)dh - fh) / 2u;
+            vw = fw;
+            vh = fh;
+        }
+    }
+#endif
+    if (gls_vp_ok && gls_vp[0] == vx && gls_vp[1] == vy && gls_vp[2] == vw && gls_vp[3] == vh) { ++gls_skip_vp; RET0; }
+    gls_vp[0] = vx; gls_vp[1] = vy; gls_vp[2] = vw; gls_vp[3] = vh; gls_vp_ok = 1;
+    if (isaac_gl_batch_viewport(vx, vy, vw, vh)) RET0;
+    glViewport((GLint)vx, (GLint)vy, (GLsizei)vw, (GLsizei)vh);
     RET0;
 }
 

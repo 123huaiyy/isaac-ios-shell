@@ -1,8 +1,13 @@
 import SwiftUI
 import UIKit
 
-// Multi-touch twin-stick + action button + dynamic PC mod shortcut overlay
+// Native UIKit multi-touch twin-stick + action button + dynamic PC mod shortcut overlay
 // wired directly into the native XInput + Win32 keyboard bridge.
+//
+// Gameplay controls run on a dedicated UIKit UIView (`IsaacMultiTouchPadView`) with
+// `isMultipleTouchEnabled = true` and direct `touchesBegan/Moved/Ended/Cancelled`
+// ownership per UITouch — eliminating SwiftUI DragGesture multi-touch conflicts and
+// giving instant 0 ms touch-down response across all 10 fingers simultaneously.
 
 public final class IsaacTouchInputState {
     public static let shared = IsaacTouchInputState()
@@ -27,10 +32,10 @@ public final class IsaacTouchInputState {
     public func setMove(_ v: CGPoint) {
         moveVec = v
         // Also mirror to WASD so menus & keyboard-bound mods respond instantly
-        isaac_bridge_set_key(0x57, v.y < -0.28) // W
-        isaac_bridge_set_key(0x53, v.y >  0.28) // S
-        isaac_bridge_set_key(0x41, v.x < -0.28) // A
-        isaac_bridge_set_key(0x44, v.x >  0.28) // D
+        isaac_bridge_set_key(0x57, v.y < -0.18) // W
+        isaac_bridge_set_key(0x53, v.y >  0.18) // S
+        isaac_bridge_set_key(0x41, v.x < -0.18) // A
+        isaac_bridge_set_key(0x44, v.x >  0.18) // D
         pushPad()
     }
 
@@ -38,7 +43,7 @@ public final class IsaacTouchInputState {
         var sv = v
         if fourWaySnap {
             let mag = hypot(v.x, v.y)
-            if mag > 0.25 {
+            if mag > 0.18 {
                 if abs(v.x) >= abs(v.y) {
                     sv = CGPoint(x: v.x >= 0 ? 1.0 : -1.0, y: 0)
                 } else {
@@ -49,11 +54,11 @@ public final class IsaacTouchInputState {
             }
         }
         shootVec = sv
-        // Mirror to Arrow keys (Isaac's native 4-way tear firing & menu confirm)
-        isaac_bridge_set_key(0x26, sv.y < -0.25) // VK_UP
-        isaac_bridge_set_key(0x28, sv.y >  0.25) // VK_DOWN
-        isaac_bridge_set_key(0x25, sv.x < -0.25) // VK_LEFT
-        isaac_bridge_set_key(0x27, sv.x >  0.25) // VK_RIGHT
+        // Mirror to Arrow keys (Isaac's native 4-way tear firing & menu navigation)
+        isaac_bridge_set_key(0x26, sv.y < -0.18) // VK_UP
+        isaac_bridge_set_key(0x28, sv.y >  0.18) // VK_DOWN
+        isaac_bridge_set_key(0x25, sv.x < -0.18) // VK_LEFT
+        isaac_bridge_set_key(0x27, sv.x >  0.18) // VK_RIGHT
         pushPad()
     }
 
@@ -64,8 +69,7 @@ public final class IsaacTouchInputState {
             isaac_bridge_set_key(0x45, pressed) // E
         case .activeItem:
             lt = pressed ? 255 : 0
-            isaac_bridge_set_key(0x20, pressed) // VK_SPACE (also confirms menus!)
-            isaac_bridge_set_key(0x0D, pressed) // VK_RETURN (menu start)
+            isaac_bridge_set_key(0x20, pressed) // VK_SPACE (Active Item + confirms all menus)
         case .cardPill:
             if pressed { buttons |= Self.xRB } else { buttons &= ~Self.xRB }
             isaac_bridge_set_key(0x51, pressed) // Q
@@ -84,6 +88,14 @@ public final class IsaacTouchInputState {
         pushPad()
     }
 
+    public func releaseAll() {
+        setMove(.zero)
+        setShoot(.zero, fourWaySnap: false)
+        for id: IsaacControlID in [.bomb, .activeItem, .cardPill, .dropSwap, .mapButton, .pauseButton] {
+            setAction(id, pressed: false)
+        }
+    }
+
     private func pushPad() {
         let clamp = { (v: CGFloat) -> Int16 in
             let s = max(-1.0, min(1.0, v)) * 32767.0
@@ -98,92 +110,335 @@ public final class IsaacTouchInputState {
     }
 }
 
-struct IsaacJoystickView: View {
+// MARK: - Native UIKit Multi-Touch Gameplay Surface
+
+private struct IsaacControlVisualSpec {
+    let id: IsaacControlID
+    let isStick: Bool
+    let title: String
+    let symbol: String
+    let accent: UIColor
+    let baseRadius: CGFloat
+}
+
+private let kIsaacControlSpecs: [IsaacControlVisualSpec] = [
+    IsaacControlVisualSpec(id: .moveStick,   isStick: true,  title: "移动", symbol: "",                           accent: .systemCyan,   baseRadius: 58),
+    IsaacControlVisualSpec(id: .shootStick,  isStick: true,  title: "泪弹", symbol: "",                           accent: .systemPink,   baseRadius: 58),
+    IsaacControlVisualSpec(id: .bomb,        isStick: false, title: "炸弹", symbol: "flame.fill",                 accent: .systemOrange, baseRadius: 27),
+    IsaacControlVisualSpec(id: .activeItem,  isStick: false, title: "主动", symbol: "bolt.fill",                  accent: .systemGreen,  baseRadius: 29),
+    IsaacControlVisualSpec(id: .cardPill,    isStick: false, title: "卡牌", symbol: "suit.spade.fill",            accent: .systemPurple, baseRadius: 24),
+    IsaacControlVisualSpec(id: .dropSwap,    isStick: false, title: "丢弃", symbol: "arrow.triangle.2.circlepath", accent: .systemYellow, baseRadius: 24),
+    IsaacControlVisualSpec(id: .mapButton,   isStick: false, title: "地图", symbol: "map.fill",                   accent: .systemBlue,   baseRadius: 21),
+    IsaacControlVisualSpec(id: .pauseButton, isStick: false, title: "暂停", symbol: "pause.fill",                 accent: .systemGray,   baseRadius: 21),
+]
+
+final class IsaacMultiTouchPadView: UIView {
+    struct SlotSnapshot: Equatable {
+        let x: Double
+        let y: Double
+        let scale: Double
+        let opacity: Double
+    }
+
+    var snapshots: [IsaacControlID: SlotSnapshot] = [:] {
+        didSet {
+            if snapshots != oldValue { setNeedsDisplay() }
+        }
+    }
+    var globalOpacity: Double = 0.72 {
+        didSet {
+            if globalOpacity != oldValue { setNeedsDisplay() }
+        }
+    }
+    var fourWayTearSnap: Bool = true
+
+    private var touchOwners: [UITouch: IsaacControlID] = [:]
+    private var pressedControls: Set<IsaacControlID> = []
+    private var stickKnobs: [IsaacControlID: CGPoint] = [:]
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = false
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .redraw
+        haptic.prepare()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func geometry(for spec: IsaacControlVisualSpec) -> (center: CGPoint, radius: CGFloat, alpha: CGFloat) {
+        let cfg = snapshots[spec.id]
+        let nx = cfg?.x ?? Double(spec.id.defaultPosition.x)
+        let ny = cfg?.y ?? Double(spec.id.defaultPosition.y)
+        let sc = CGFloat(cfg?.scale ?? Double(spec.id.defaultScale))
+        let op = CGFloat((cfg?.opacity ?? 1.0) * globalOpacity)
+        let center = CGPoint(x: bounds.width * CGFloat(nx), y: bounds.height * CGFloat(ny))
+        return (center, spec.baseRadius * sc, max(0.05, min(1.0, op)))
+    }
+
+    private func hitControl(at point: CGPoint, excluding owned: Set<IsaacControlID>) -> IsaacControlVisualSpec? {
+        var best: IsaacControlVisualSpec? = nil
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for spec in kIsaacControlSpecs {
+            if owned.contains(spec.id) { continue }
+            let g = geometry(for: spec)
+            let forgiveness: CGFloat = spec.isStick ? 22.0 : 14.0
+            let hitR = g.radius + forgiveness
+            let d = hypot(point.x - g.center.x, point.y - g.center.y)
+            if d <= hitR && d < bestDist {
+                bestDist = d
+                best = spec
+            }
+        }
+        return best
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // Only capture touches that land on a gameplay control; pass top capsule bar & empty space through
+        return hitControl(at: point, excluding: []) != nil
+    }
+
+    private func updateStick(_ spec: IsaacControlVisualSpec, touchPoint: CGPoint) {
+        let g = geometry(for: spec)
+        let dx = touchPoint.x - g.center.x
+        let dy = touchPoint.y - g.center.y
+        let dist = hypot(dx, dy)
+        let maxR = max(1.0, g.radius * 0.85)
+        let clamped = min(dist, maxR)
+        let angle = atan2(dy, dx)
+        let ox = cos(angle) * clamped
+        let oy = sin(angle) * clamped
+        stickKnobs[spec.id] = CGPoint(x: ox, y: oy)
+        let norm = CGPoint(x: ox / maxR, y: oy / maxR)
+        if spec.id == .moveStick {
+            IsaacTouchInputState.shared.setMove(norm)
+        } else {
+            IsaacTouchInputState.shared.setShoot(norm, fourWaySnap: fourWayTearSnap)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var changed = false
+        for touch in touches {
+            let pt = touch.location(in: self)
+            let owned = Set(touchOwners.values)
+            guard let spec = hitControl(at: pt, excluding: owned) else { continue }
+            touchOwners[touch] = spec.id
+            pressedControls.insert(spec.id)
+            changed = true
+            if spec.isStick {
+                updateStick(spec, touchPoint: pt)
+            } else {
+                haptic.impactOccurred(intensity: 0.55)
+                haptic.prepare()
+                IsaacTouchInputState.shared.setAction(spec.id, pressed: true)
+            }
+        }
+        if changed { setNeedsDisplay() }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var changed = false
+        for touch in touches {
+            guard let id = touchOwners[touch] else { continue }
+            if id == .moveStick || id == .shootStick {
+                if let spec = kIsaacControlSpecs.first(where: { $0.id == id }) {
+                    updateStick(spec, touchPoint: touch.location(in: self))
+                    changed = true
+                }
+            }
+        }
+        if changed { setNeedsDisplay() }
+    }
+
+    private func finishTouches(_ touches: Set<UITouch>) {
+        var changed = false
+        for touch in touches {
+            guard let id = touchOwners.removeValue(forKey: touch) else { continue }
+            pressedControls.remove(id)
+            changed = true
+            if id == .moveStick {
+                stickKnobs[id] = .zero
+                IsaacTouchInputState.shared.setMove(.zero)
+            } else if id == .shootStick {
+                stickKnobs[id] = .zero
+                IsaacTouchInputState.shared.setShoot(.zero, fourWaySnap: fourWayTearSnap)
+            } else {
+                IsaacTouchInputState.shared.setAction(id, pressed: false)
+            }
+        }
+        if changed { setNeedsDisplay() }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches)
+    }
+
+    func resetAllTouches() {
+        guard !touchOwners.isEmpty || !pressedControls.isEmpty else { return }
+        touchOwners.removeAll()
+        pressedControls.removeAll()
+        stickKnobs.removeAll()
+        IsaacTouchInputState.shared.releaseAll()
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
+
+        for spec in kIsaacControlSpecs {
+            let g = geometry(for: spec)
+            let active = pressedControls.contains(spec.id)
+            ctx.saveGState()
+            ctx.setAlpha(g.alpha)
+
+            if spec.isStick {
+                drawStick(ctx: ctx, spec: spec, center: g.center, radius: g.radius, active: active)
+            } else {
+                drawActionButton(ctx: ctx, spec: spec, center: g.center, radius: g.radius, active: active)
+            }
+
+            ctx.restoreGState()
+        }
+    }
+
+    private func drawStick(ctx: CGContext, spec: IsaacControlVisualSpec, center: CGPoint, radius: CGFloat, active: Bool) {
+        let outerRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        ctx.setFillColor(UIColor.black.withAlphaComponent(0.32).cgColor)
+        ctx.fillEllipse(in: outerRect)
+
+        ctx.setStrokeColor((active ? spec.accent : UIColor.white.withAlphaComponent(0.45)).cgColor)
+        ctx.setLineWidth(active ? 2.5 : 1.5)
+        ctx.strokeEllipse(in: outerRect.insetBy(dx: 1, dy: 1))
+
+        // Crosshair ticks
+        ctx.setFillColor(UIColor.white.withAlphaComponent(0.25).cgColor)
+        let tickDist = radius * 0.65
+        ctx.fill(CGRect(x: center.x - 1, y: center.y - tickDist - 5, width: 2, height: 10))
+        ctx.fill(CGRect(x: center.x - 1, y: center.y + tickDist - 5, width: 2, height: 10))
+        ctx.fill(CGRect(x: center.x - tickDist - 5, y: center.y - 1, width: 10, height: 2))
+        ctx.fill(CGRect(x: center.x + tickDist - 5, y: center.y - 1, width: 10, height: 2))
+
+        // Knob
+        let knobOff = stickKnobs[spec.id] ?? .zero
+        let knobR = radius * 0.38
+        let kc = CGPoint(x: center.x + knobOff.x, y: center.y + knobOff.y)
+        let knobRect = CGRect(x: kc.x - knobR, y: kc.y - knobR, width: knobR * 2, height: knobR * 2)
+        ctx.setFillColor((active ? spec.accent.withAlphaComponent(0.85) : UIColor.white.withAlphaComponent(0.42)).cgColor)
+        ctx.fillEllipse(in: knobRect)
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 11, weight: .bold),
+            .foregroundColor: UIColor.white,
+        ]
+        let ns = spec.title as NSString
+        let tsz = ns.size(withAttributes: attrs)
+        ns.draw(at: CGPoint(x: kc.x - tsz.width * 0.5, y: kc.y - tsz.height * 0.5), withAttributes: attrs)
+    }
+
+    private func drawActionButton(ctx: CGContext, spec: IsaacControlVisualSpec, center: CGPoint, radius: CGFloat, active: Bool) {
+        let r = active ? radius * 0.92 : radius
+        let circleRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+
+        ctx.setFillColor((active ? spec.accent.withAlphaComponent(0.85) : UIColor.black.withAlphaComponent(0.42)).cgColor)
+        ctx.fillEllipse(in: circleRect)
+
+        ctx.setStrokeColor((active ? UIColor.white : spec.accent.withAlphaComponent(0.78)).cgColor)
+        ctx.setLineWidth(active ? 2.5 : 1.5)
+        ctx.strokeEllipse(in: circleRect.insetBy(dx: 1, dy: 1))
+
+        let diam = r * 2
+        let symCfg = UIImage.SymbolConfiguration(pointSize: diam * 0.28, weight: .bold)
+        let symImg = UIImage(systemName: spec.symbol, withConfiguration: symCfg)?.withTintColor(.white, renderingMode: .alwaysOriginal)
+
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: max(9, diam * 0.17), weight: .semibold),
+            .foregroundColor: UIColor.white,
+        ]
+        let ns = spec.title as NSString
+        let tsz = ns.size(withAttributes: titleAttrs)
+
+        if let img = symImg {
+            let isz = img.size
+            let totalH = isz.height + 1 + tsz.height
+            let topY = center.y - totalH * 0.5
+            img.draw(in: CGRect(x: center.x - isz.width * 0.5, y: topY, width: isz.width, height: isz.height))
+            ns.draw(at: CGPoint(x: center.x - tsz.width * 0.5, y: topY + isz.height + 1), withAttributes: titleAttrs)
+        } else {
+            ns.draw(at: CGPoint(x: center.x - tsz.width * 0.5, y: center.y - tsz.height * 0.5), withAttributes: titleAttrs)
+        }
+    }
+}
+
+private struct IsaacMultiTouchPadRepresentable: UIViewRepresentable {
+    let snapshots: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot]
+    let globalOpacity: Double
+    let fourWayTearSnap: Bool
+
+    func makeUIView(context: Context) -> IsaacMultiTouchPadView {
+        let v = IsaacMultiTouchPadView(frame: .zero)
+        v.snapshots = snapshots
+        v.globalOpacity = globalOpacity
+        v.fourWayTearSnap = fourWayTearSnap
+        return v
+    }
+
+    func updateUIView(_ uiView: IsaacMultiTouchPadView, context: Context) {
+        uiView.snapshots = snapshots
+        uiView.globalOpacity = globalOpacity
+        uiView.fourWayTearSnap = fourWayTearSnap
+    }
+
+    static func dismantleUIView(_ uiView: IsaacMultiTouchPadView, coordinator: ()) {
+        uiView.resetAllTouches()
+    }
+}
+
+// MARK: - SwiftUI Edit-Mode Previews (used only while repositioning/resizing controls)
+
+struct IsaacJoystickPreview: View {
     let label: String
     let accent: Color
     let radius: CGFloat
-    let editMode: Bool
-    let onVectorChanged: (CGPoint) -> Void
-
-    @State private var knobOffset: CGSize = .zero
-    @State private var active: Bool = false
 
     var body: some View {
         ZStack {
             Circle()
                 .fill(Color.black.opacity(0.32))
-                .overlay(
-                    Circle()
-                        .strokeBorder(active ? accent : Color.white.opacity(0.45), lineWidth: active ? 2.5 : 1.5)
-                )
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1.5))
                 .frame(width: radius * 2, height: radius * 2)
-
-            // Crosshair ticks
-            ForEach(0..<4, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(Color.white.opacity(0.25))
-                    .frame(width: i % 2 == 0 ? 2 : 10, height: i % 2 == 0 ? 10 : 2)
-                    .offset(
-                        x: i == 1 ? radius * 0.65 : (i == 3 ? -radius * 0.65 : 0),
-                        y: i == 0 ? -radius * 0.65 : (i == 2 ? radius * 0.65 : 0)
-                    )
-            }
-
             Circle()
-                .fill(active ? accent.opacity(0.85) : Color.white.opacity(0.42))
+                .fill(accent.opacity(0.55))
                 .frame(width: radius * 0.76, height: radius * 0.76)
                 .overlay(
                     Text(label)
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(.white)
                 )
-                .offset(knobOffset)
         }
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    guard !editMode else { return }
-                    let dx = value.location.x - radius
-                    let dy = value.location.y - radius
-                    let dist = hypot(dx, dy)
-                    let maxR = radius * 0.85
-                    let clamped = min(dist, maxR)
-                    let angle = atan2(dy, dx)
-                    let ox = cos(angle) * clamped
-                    let oy = sin(angle) * clamped
-                    knobOffset = CGSize(width: ox, height: oy)
-                    active = true
-                    onVectorChanged(CGPoint(x: ox / maxR, y: oy / maxR))
-                }
-                .onEnded { _ in
-                    guard !editMode else { return }
-                    knobOffset = .zero
-                    active = false
-                    onVectorChanged(.zero)
-                }
-        )
     }
 }
 
-struct IsaacActionButtonView: View {
+struct IsaacActionButtonPreview: View {
     let title: String
     let symbol: String
     let accent: Color
     let diameter: CGFloat
-    let editMode: Bool
-    let onPressChanged: (Bool) -> Void
-
-    @State private var isPressed = false
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(isPressed ? accent.opacity(0.85) : Color.black.opacity(0.42))
-                .overlay(
-                    Circle()
-                        .strokeBorder(isPressed ? Color.white : accent.opacity(0.75), lineWidth: isPressed ? 2.5 : 1.5)
-                )
+                .fill(Color.black.opacity(0.42))
+                .overlay(Circle().strokeBorder(accent.opacity(0.85), lineWidth: 1.5))
                 .frame(width: diameter, height: diameter)
             VStack(spacing: 1) {
                 Image(systemName: symbol)
@@ -193,21 +448,6 @@ struct IsaacActionButtonView: View {
             }
             .foregroundColor(.white)
         }
-        .scaleEffect(isPressed ? 0.92 : 1.0)
-        .animation(.easeOut(duration: 0.08), value: isPressed)
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !editMode, !isPressed else { return }
-                    isPressed = true
-                    onPressChanged(true)
-                }
-                .onEnded { _ in
-                    guard !editMode else { return }
-                    isPressed = false
-                    onPressChanged(false)
-                }
-        )
     }
 }
 
@@ -224,18 +464,31 @@ public struct IsaacTouchOverlayView: View {
     @State private var selectedSlot: IsaacControlID? = nil
     private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
+    private var layoutSnapshots: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot] {
+        var map: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot] = [:]
+        for id in IsaacControlID.allCases {
+            let c = layout.config(for: id)
+            map[id] = IsaacMultiTouchPadView.SlotSnapshot(x: c.x, y: c.y, scale: c.scale, opacity: c.opacity)
+        }
+        return map
+    }
+
     public var body: some View {
         GeometryReader { geo in
             ZStack {
                 if shouldShowTouchControls {
-                    controlView(for: .moveStick, in: geo.size)
-                    controlView(for: .shootStick, in: geo.size)
-                    controlView(for: .bomb, in: geo.size)
-                    controlView(for: .activeItem, in: geo.size)
-                    controlView(for: .cardPill, in: geo.size)
-                    controlView(for: .dropSwap, in: geo.size)
-                    controlView(for: .mapButton, in: geo.size)
-                    controlView(for: .pauseButton, in: geo.size)
+                    if editMode {
+                        ForEach(IsaacControlID.allCases) { id in
+                            editControlView(for: id, in: geo.size)
+                        }
+                    } else {
+                        IsaacMultiTouchPadRepresentable(
+                            snapshots: layoutSnapshots,
+                            globalOpacity: layout.globalOpacity,
+                            fourWayTearSnap: layout.fourWayTearSnap
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    }
                 }
 
                 // Top floating capsule bar (Mods / Workshop / Co-op / Layout / FPS / Hide)
@@ -265,7 +518,7 @@ public struct IsaacTouchOverlayView: View {
                         // Dynamic PC Mod Shortcut Pills (auto-detected by IsaacAutoCompat!)
                         ForEach(modShortcuts.prefix(3)) { sc in
                             Button {
-                                isaac_bridge_tap_key(sc.keyCode, 80)
+                                isaac_bridge_tap_key(sc.keyCode, 90)
                             } label: {
                                 Text(sc.label)
                                     .font(.system(size: 11, weight: .bold))
@@ -351,61 +604,44 @@ public struct IsaacTouchOverlayView: View {
     }
 
     @ViewBuilder
-    private func controlView(for id: IsaacControlID, in size: CGSize) -> some View {
+    private func editControlView(for id: IsaacControlID, in size: CGSize) -> some View {
         let cfg = layout.config(for: id)
         let pos = CGPoint(x: size.width * cfg.x, y: size.height * cfg.y)
         let sc = CGFloat(cfg.scale)
-        let baseOpacity = editMode ? 0.95 : layout.globalOpacity * cfg.opacity
 
         Group {
             switch id {
             case .moveStick:
-                IsaacJoystickView(label: "移动", accent: .cyan, radius: 58 * sc, editMode: editMode) { v in
-                    IsaacTouchInputState.shared.setMove(v)
-                }
+                IsaacJoystickPreview(label: "移动", accent: .cyan, radius: 58 * sc)
             case .shootStick:
-                IsaacJoystickView(label: "泪弹", accent: .pink, radius: 58 * sc, editMode: editMode) { v in
-                    IsaacTouchInputState.shared.setShoot(v, fourWaySnap: layout.fourWayTearSnap)
-                }
+                IsaacJoystickPreview(label: "泪弹", accent: .pink, radius: 58 * sc)
             case .bomb:
-                IsaacActionButtonView(title: "炸弹", symbol: "flame.fill", accent: .orange, diameter: 54 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.bomb, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "炸弹", symbol: "flame.fill", accent: .orange, diameter: 54 * sc)
             case .activeItem:
-                IsaacActionButtonView(title: "主动", symbol: "bolt.fill", accent: .green, diameter: 58 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.activeItem, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "主动", symbol: "bolt.fill", accent: .green, diameter: 58 * sc)
             case .cardPill:
-                IsaacActionButtonView(title: "卡牌", symbol: "suit.spade.fill", accent: .purple, diameter: 48 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.cardPill, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "卡牌", symbol: "suit.spade.fill", accent: .purple, diameter: 48 * sc)
             case .dropSwap:
-                IsaacActionButtonView(title: "丢弃", symbol: "arrow.triangle.2.circlepath", accent: .yellow, diameter: 48 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.dropSwap, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "丢弃", symbol: "arrow.triangle.2.circlepath", accent: .yellow, diameter: 48 * sc)
             case .mapButton:
-                IsaacActionButtonView(title: "地图", symbol: "map.fill", accent: .blue, diameter: 42 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.mapButton, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "地图", symbol: "map.fill", accent: .blue, diameter: 42 * sc)
             case .pauseButton:
-                IsaacActionButtonView(title: "暂停", symbol: "pause.fill", accent: .gray, diameter: 42 * sc, editMode: editMode) { down in
-                    IsaacTouchInputState.shared.setAction(.pauseButton, pressed: down)
-                }
+                IsaacActionButtonPreview(title: "暂停", symbol: "pause.fill", accent: .gray, diameter: 42 * sc)
             }
         }
-        .opacity(baseOpacity)
+        .opacity(0.95)
         .overlay(
-            editMode && selectedSlot == id
+            selectedSlot == id
                 ? RoundedRectangle(cornerRadius: 12).stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [4]))
                 : nil
         )
         .position(pos)
         .gesture(
-            editMode ? DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0)
                 .onChanged { val in
                     selectedSlot = id
                     layout.updatePosition(id, normalized: CGPoint(x: val.location.x / max(1, size.width), y: val.location.y / max(1, size.height)))
-                } : nil
+                }
         )
     }
 }

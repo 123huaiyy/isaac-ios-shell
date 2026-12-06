@@ -26,6 +26,24 @@
 #define DISPLAY_W 1280
 #define DISPLAY_H 720
 
+static uint32_t main_hwnd(void);
+static void msgq_push(uint32_t message, uint32_t wParam, uint32_t lParam);
+static uint32_t g_frames_presented;
+
+static void ios_live_display_size(uint32_t *w_out, uint32_t *h_out) {
+    uint32_t w = DISPLAY_W, h = DISPLAY_H;
+#if defined(ISAAC_NATIVE_GL)
+    {
+        extern void isaac_ios_get_drawable_size(int *dw, int *dh);
+        int dw = 0, dh = 0;
+        isaac_ios_get_drawable_size(&dw, &dh);
+        if (dw > 0 && dh > 0) { w = (uint32_t)dw; h = (uint32_t)dh; }
+    }
+#endif
+    if (w_out) *w_out = w;
+    if (h_out) *h_out = h;
+}
+
 static struct {
     char     name[64];
     uint32_t atom;
@@ -109,8 +127,16 @@ static uint32_t win_create(uint32_t ex_style, uint32_t cls_va, int wide,
     g_win[g_win_n].ex_style = ex_style;
     g_win[g_win_n].x = x;
     g_win[g_win_n].y = y;
-    g_win[g_win_n].w = (w == 0 || w == 0x80000000u) ? DISPLAY_W : w;
-    g_win[g_win_n].h = (h == 0 || h == 0x80000000u) ? DISPLAY_H : h;
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
+    g_win[g_win_n].w = (w == 0 || w == 0x80000000u) ? disp_w : w;
+    g_win[g_win_n].h = (h == 0 || h == 0x80000000u) ? disp_h : h;
+#if defined(ISAAC_NATIVE_GL)
+    if (strncmp(c, "GLFW3", 5) == 0 && !strstr(c, "Helper")) {
+        g_win[g_win_n].w = disp_w;
+        g_win[g_win_n].h = disp_h;
+    }
+#endif
     g_win[g_win_n].cls = -1;
     for (int i = 0; i < g_wc_n; ++i)
         if (strcmp(g_wc[i].name, c) == 0) { g_win[g_win_n].cls = i; break; }
@@ -149,16 +175,18 @@ void imp_user32__LoadImageA(CpuState *restrict cpu) {
 void imp_gdi32__GetDeviceCaps(CpuState *restrict cpu) {
     (void)isaac_arg(cpu, 0);
     uint32_t index = isaac_arg(cpu, 1);
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
     switch (index) {
-        case 8:   cpu->EAX = DISPLAY_W; break;   /* HORZRES */
-        case 10:  cpu->EAX = DISPLAY_H; break;   /* VERTRES */
+        case 8:   cpu->EAX = disp_w; break;      /* HORZRES */
+        case 10:  cpu->EAX = disp_h; break;      /* VERTRES */
         case 12:  cpu->EAX = 32; break;          /* BITSPIXEL */
         case 14:  cpu->EAX = 1; break;           /* PLANES */
         case 88:  cpu->EAX = 96; break;          /* LOGPIXELSX */
         case 90:  cpu->EAX = 96; break;          /* LOGPIXELSY */
         case 116: cpu->EAX = 60; break;          /* VREFRESH */
-        case 118: cpu->EAX = DISPLAY_W; break;   /* DESKTOPHORZRES */
-        case 117: cpu->EAX = DISPLAY_H; break;   /* DESKTOPVERTRES */
+        case 118: cpu->EAX = disp_w; break;      /* DESKTOPHORZRES */
+        case 117: cpu->EAX = disp_h; break;      /* DESKTOPVERTRES */
         default:  cpu->EAX = 0; break;
     }
 }
@@ -276,11 +304,20 @@ void imp_user32__GetWindowRect(CpuState *restrict cpu) {
     uint32_t h = isaac_arg(cpu, 0), r = isaac_arg(cpu, 1);
     int i = win_find_hwnd(h);
     if (i < 0) { cpu->EAX = 0; return; }
+    uint32_t w = g_win[i].w, hh = g_win[i].h;
+#if defined(ISAAC_NATIVE_GL)
+    {
+        extern void isaac_ios_get_drawable_size(int *w_out, int *h_out);
+        int dw = 0, dh = 0;
+        isaac_ios_get_drawable_size(&dw, &dh);
+        if (dw > 0 && dh > 0 && w > 16u) { w = (uint32_t)dw; hh = (uint32_t)dh; }
+    }
+#endif
     if (isaac_is_guest_va(r)) {
         isaac_w32(r + 0,  g_win[i].x);
         isaac_w32(r + 4,  g_win[i].y);
-        isaac_w32(r + 8,  g_win[i].x + g_win[i].w);
-        isaac_w32(r + 12, g_win[i].y + g_win[i].h);
+        isaac_w32(r + 8,  g_win[i].x + w);
+        isaac_w32(r + 12, g_win[i].y + hh);
     }
     cpu->EAX = 1;
 }
@@ -315,6 +352,8 @@ void imp_user32__ScreenToClient(CpuState *restrict cpu) {
 }
 void imp_user32__GetWindowPlacement(CpuState *restrict cpu) {
     uint32_t p = isaac_arg(cpu, 1);
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
     if (isaac_is_guest_va(p)) {
         isaac_w32(p + 0, 44);           /* length */
         isaac_w32(p + 4, 0);            /* flags */
@@ -323,7 +362,7 @@ void imp_user32__GetWindowPlacement(CpuState *restrict cpu) {
         isaac_w32(p + 12, 0); isaac_w32(p + 16, 0);
         isaac_w32(p + 20, 0); isaac_w32(p + 24, 0);
         isaac_w32(p + 28, 0); isaac_w32(p + 32, 0);
-        isaac_w32(p + 36, DISPLAY_W); isaac_w32(p + 40, DISPLAY_H);
+        isaac_w32(p + 36, disp_w); isaac_w32(p + 40, disp_h);
     }
     cpu->EAX = 1;
 }
@@ -337,8 +376,14 @@ void imp_user32__MoveWindow(CpuState *restrict cpu) {
     if (i >= 0) {
         g_win[i].x = isaac_arg(cpu, 1);
         g_win[i].y = isaac_arg(cpu, 2);
-        g_win[i].w = isaac_arg(cpu, 3);
-        g_win[i].h = isaac_arg(cpu, 4);
+        uint32_t nw = isaac_arg(cpu, 3), nh = isaac_arg(cpu, 4);
+#if defined(ISAAC_NATIVE_GL)
+        if (h == main_hwnd()) {
+            ios_live_display_size(&nw, &nh);
+        }
+#endif
+        g_win[i].w = nw;
+        g_win[i].h = nh;
     }
     cpu->EAX = 1;
 }
@@ -357,7 +402,36 @@ void imp_user32__GetTitleBarInfo(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 void imp_user32__SetWindowPos(CpuState *restrict cpu) {
+#if defined(ISAAC_NATIVE_GL)
+    uint32_t hwnd = isaac_arg(cpu, 0);
+    uint32_t cx = isaac_arg(cpu, 4), cy = isaac_arg(cpu, 5);
+    uint32_t flags = isaac_arg(cpu, 6);
+    if (hwnd && hwnd == main_hwnd() && !(flags & 0x0001u /* SWP_NOSIZE */) && cx > 0 && cy > 0) {
+        uint32_t disp_w, disp_h;
+        ios_live_display_size(&disp_w, &disp_h);
+        uint32_t dw = (cx > disp_w) ? (cx - disp_w) : (disp_w - cx);
+        uint32_t dh = (cy > disp_h) ? (cy - disp_h) : (disp_h - cy);
+        static uint32_t last_snap_frame = 0xFFFFFFFFu;
+        if ((dw > 32u || dh > 64u) && g_frames_presented != last_snap_frame) {
+            last_snap_frame = g_frames_presented;
+            int idx = win_find_hwnd(hwnd);
+            if (idx >= 0) {
+                g_win[idx].w = disp_w;
+                g_win[idx].h = disp_h;
+            }
+            /* Send two WM_SIZE events (disp_w-2 then disp_w) so GLFW's cached
+             * win32.width/height check always fires both framebuffer and window
+             * size callbacks, snapping Isaac back from 960x540 to full iOS screen! */
+            uint32_t w_nudge = (disp_w > 4u) ? (disp_w - 2u) : disp_w;
+            msgq_push(0x0005u, 0u, (((uint32_t)disp_h & 0xFFFFu) << 16) | (w_nudge & 0xFFFFu));
+            msgq_push(0x0005u, 0u, (((uint32_t)disp_h & 0xFFFFu) << 16) | (disp_w & 0xFFFFu));
+            isaac_log("[isaac][ui] SetWindowPos(%ux%u) -> snapped back to %ux%u via WM_SIZE",
+                      cx, cy, disp_w, disp_h);
+        }
+    }
+#else
     (void)cpu;
+#endif
     cpu->EAX = 1;
 }
 void imp_user32__GetWindowLongA(CpuState *restrict cpu) {
@@ -403,21 +477,23 @@ void imp_user32__ReleaseDC(CpuState *restrict cpu) {
 }
 void imp_user32__GetSystemMetrics(CpuState *restrict cpu) {
     uint32_t i = isaac_arg(cpu, 0);
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
     switch (i) {
-        case 0:  cpu->EAX = DISPLAY_W; break;   /* SM_CXSCREEN */
-        case 1:  cpu->EAX = DISPLAY_H; break;   /* SM_CYSCREEN */
-        case 11: cpu->EAX = DISPLAY_W; break;   /* SM_CXMONITOR */
-        case 12: cpu->EAX = DISPLAY_H; break;   /* SM_CYMONITOR */
+        case 0:  cpu->EAX = disp_w; break;      /* SM_CXSCREEN */
+        case 1:  cpu->EAX = disp_h; break;      /* SM_CYSCREEN */
+        case 11: cpu->EAX = disp_w; break;      /* SM_CXMONITOR */
+        case 12: cpu->EAX = disp_h; break;      /* SM_CYMONITOR */
         case 13: cpu->EAX = 32; break;          /* SM_CXCURSOR */
         case 14: cpu->EAX = 32; break;          /* SM_CYCURSOR */
-        case 34: cpu->EAX = DISPLAY_W; break;   /* SM_CXMINTRACK */
-        case 35: cpu->EAX = DISPLAY_H; break;   /* SM_CYMINTRACK */
+        case 34: cpu->EAX = disp_w; break;      /* SM_CXMINTRACK */
+        case 35: cpu->EAX = disp_h; break;      /* SM_CYMINTRACK */
         case 49: cpu->EAX = 16; break;          /* SM_CXSMICON */
         case 50: cpu->EAX = 16; break;          /* SM_CYSMICON */
         case 76: cpu->EAX = 0; break;           /* SM_XVIRTUALSCREEN */
         case 77: cpu->EAX = 0; break;           /* SM_YVIRTUALSCREEN */
-        case 78: cpu->EAX = DISPLAY_W; break;   /* SM_CXVIRTUALSCREEN */
-        case 79: cpu->EAX = DISPLAY_H; break;   /* SM_CYVIRTUALSCREEN */
+        case 78: cpu->EAX = disp_w; break;      /* SM_CXVIRTUALSCREEN */
+        case 79: cpu->EAX = disp_h; break;      /* SM_CYVIRTUALSCREEN */
         case 80: cpu->EAX = 1; break;           /* SM_CMONITORS */
         default: cpu->EAX = 0; break;
     }
@@ -425,12 +501,14 @@ void imp_user32__GetSystemMetrics(CpuState *restrict cpu) {
 void imp_user32__GetMonitorInfoW(CpuState *restrict cpu) {
     uint32_t mi = isaac_arg(cpu, 1);
     (void)isaac_arg(cpu, 0);
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
     if (isaac_is_guest_va(mi)) {
         isaac_w32(mi + 0, 40);          /* cbSize */
         isaac_w32(mi + 4, 0);  isaac_w32(mi + 8, 0);
-        isaac_w32(mi + 12, DISPLAY_W); isaac_w32(mi + 16, DISPLAY_H);
+        isaac_w32(mi + 12, disp_w); isaac_w32(mi + 16, disp_h);
         isaac_w32(mi + 20, 0); isaac_w32(mi + 24, 0);
-        isaac_w32(mi + 28, DISPLAY_W); isaac_w32(mi + 32, DISPLAY_H);
+        isaac_w32(mi + 28, disp_w); isaac_w32(mi + 32, disp_h);
         isaac_w32(mi + 36, 1);          /* MONITORINFOF_PRIMARY */
     }
     cpu->EAX = 1;
@@ -487,6 +565,8 @@ void imp_user32__EnumDisplayDevicesW(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 static void fill_devmode(uint32_t dm) {
+    uint32_t disp_w, disp_h;
+    ios_live_display_size(&disp_w, &disp_h);
     for (uint32_t i = 0; i < 220u; i += 4) isaac_w32(dm + i, 0);
     put_wstr(dm, ISAAC_ADAPTER_NAME, 32);
     isaac_w16(dm + 64, 0x0401);         /* dmSpecVersion */
@@ -494,8 +574,8 @@ static void fill_devmode(uint32_t dm) {
     isaac_w16(dm + 68, 220);            /* dmSize */
     isaac_w32(dm + 72, 0x40000u | 0x80000u | 0x100000u | 0x400000u | 0x20u); /* BITSPERPEL|PELSWIDTH|PELSHEIGHT|DISPLAYFREQUENCY|POSITION */
     isaac_w32(dm + 168, 32);            /* dmBitsPerPel */
-    isaac_w32(dm + 172, DISPLAY_W);
-    isaac_w32(dm + 176, DISPLAY_H);
+    isaac_w32(dm + 172, disp_w);
+    isaac_w32(dm + 176, disp_h);
     isaac_w32(dm + 184, 60);            /* dmDisplayFrequency */
 }
 void imp_user32__EnumDisplaySettingsW(CpuState *restrict cpu) {
@@ -1371,6 +1451,25 @@ void isaac_input_mouse_button(int button, int down) {
     uint32_t message = button ? (down ? 0x204u : 0x205u) : (down ? 0x201u : 0x202u);
     msgq_push(message, g_mouse_mk, ((uint32_t)g_cur_y << 16) | ((uint32_t)g_cur_x & 0xFFFFu));
     ++g_input_events;
+}
+int isaac_input_resize(int w, int h) {
+    if (w <= 0 || h <= 0) return 0;
+    uint32_t hwnd = main_hwnd();
+    if (!hwnd) return 0;
+    int idx = win_find_hwnd(hwnd);
+    if (idx >= 0) {
+        g_win[idx].w = (uint32_t)w;
+        g_win[idx].h = (uint32_t)h;
+    }
+    /* Deliver two WM_SIZE (0x0005, SIZE_RESTORED=0) messages (w-2 then w) so
+     * GLFW's cached win32.width/height check always runs both framebuffer and
+     * window size callbacks, recalculating Isaac's viewport & projection! */
+    uint32_t w_nudge = (w > 4) ? (uint32_t)(w - 2) : (uint32_t)w;
+    msgq_push(0x0005u, 0u, (((uint32_t)h & 0xFFFFu) << 16) | (w_nudge & 0xFFFFu));
+    msgq_push(0x0005u, 0u, (((uint32_t)h & 0xFFFFu) << 16) | ((uint32_t)w & 0xFFFFu));
+    g_input_events += 2;
+    isaac_log("[isaac][ui] queued WM_SIZE %dx%d -> hwnd 0x%08x", w, h, hwnd);
+    return 1;
 }
 uint32_t isaac_input_queued(void) { return g_msgq_count; }
 uint32_t isaac_input_dropped(void) { return g_input_dropped; }

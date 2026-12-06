@@ -482,8 +482,36 @@ typedef struct {
     int      connected;
 } isaac_pad_state_t;
 
+#define ISAAC_TAP_LATCH_FRAMES 3
+#define ISAAC_TAP_LATCH_MS     65.0
+
+extern double emscripten_get_now(void);
+static double input_now_ms(void) {
+    return emscripten_get_now();
+}
+
 static isaac_pad_state_t g_pads[4];
-static uint8_t g_keys[512];
+static uint8_t  g_keys[512];
+static uint8_t  g_key_hold[512];
+static double   g_key_hold_until[512];
+static uint8_t  g_pad_btn_hold[4][16];
+static double   g_pad_btn_hold_until[4][16];
+static uint8_t  g_pad_lt_hold[4];
+static double   g_pad_lt_hold_until[4];
+static uint8_t  g_pad_rt_hold[4];
+static double   g_pad_rt_hold_until[4];
+static uint16_t g_pad_prev_btns[4];
+static uint8_t  g_pad_prev_lt[4];
+static uint8_t  g_pad_prev_rt[4];
+#if !defined(_WIN32)
+static pthread_mutex_t g_input_mtx = PTHREAD_MUTEX_INITIALIZER;
+#  define INPUT_LOCK()   pthread_mutex_lock(&g_input_mtx)
+#  define INPUT_UNLOCK() pthread_mutex_unlock(&g_input_mtx)
+#else
+#  define INPUT_LOCK()   ((void)0)
+#  define INPUT_UNLOCK() ((void)0)
+#endif
+
 static void (*g_rumble_cb)(int slot, uint16_t left, uint16_t right) = NULL;
 static int g_max_frames = 0; /* >0 for headless smoke test frame limit */
 static int g_frame_count = 0;
@@ -494,13 +522,48 @@ void isaac_native_note_frame(void) { ++g_frame_count; }
 void isaac_native_set_rumble_cb(void (*cb)(int, uint16_t, uint16_t)) { g_rumble_cb = cb; }
 
 void isaac_native_set_key(int vk, int down) {
-    if (vk >= 0 && vk < 512) g_keys[vk] = down ? 1u : 0u;
+    if (vk < 0 || vk >= 512) return;
+    double now = input_now_ms();
+    INPUT_LOCK();
+    uint8_t d = down ? 1u : 0u;
+    if (d && !g_keys[vk]) {
+        /* Guarantee quick taps remain pressed for at least ISAAC_TAP_LATCH_FRAMES
+         * frames AND ISAAC_TAP_LATCH_MS wall-clock ms (2 full 30Hz Isaac ticks even
+         * at 120 FPS!) so fast taps are never missed. */
+        g_key_hold[vk] = ISAAC_TAP_LATCH_FRAMES;
+        g_key_hold_until[vk] = now + ISAAC_TAP_LATCH_MS;
+    }
+    g_keys[vk] = d;
+    INPUT_UNLOCK();
 }
 
 void isaac_native_set_pad(int slot, int connected, uint16_t buttons,
                           uint8_t lt, uint8_t rt,
                           int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
     if (slot < 0 || slot >= 4) return;
+    double now = input_now_ms();
+    INPUT_LOCK();
+    uint16_t rising = (uint16_t)(buttons & ~g_pad_prev_btns[slot]);
+    if (rising) {
+        for (int b = 0; b < 16; ++b) {
+            if (rising & (1u << b)) {
+                g_pad_btn_hold[slot][b] = ISAAC_TAP_LATCH_FRAMES;
+                g_pad_btn_hold_until[slot][b] = now + ISAAC_TAP_LATCH_MS;
+            }
+        }
+    }
+    if (lt > 64 && g_pad_prev_lt[slot] <= 64) {
+        g_pad_lt_hold[slot] = ISAAC_TAP_LATCH_FRAMES;
+        g_pad_lt_hold_until[slot] = now + ISAAC_TAP_LATCH_MS;
+    }
+    if (rt > 64 && g_pad_prev_rt[slot] <= 64) {
+        g_pad_rt_hold[slot] = ISAAC_TAP_LATCH_FRAMES;
+        g_pad_rt_hold_until[slot] = now + ISAAC_TAP_LATCH_MS;
+    }
+    g_pad_prev_btns[slot] = buttons;
+    g_pad_prev_lt[slot] = lt;
+    g_pad_prev_rt[slot] = rt;
+
     g_pads[slot].connected = connected;
     g_pads[slot].buttons = buttons;
     g_pads[slot].lt = lt;
@@ -509,6 +572,7 @@ void isaac_native_set_pad(int slot, int connected, uint16_t buttons,
     g_pads[slot].ly = ly;
     g_pads[slot].rx = rx;
     g_pads[slot].ry = ry;
+    INPUT_UNLOCK();
 }
 
 static uint32_t g_xi_pkt = 1;
@@ -541,12 +605,32 @@ static uint32_t vk_to_scancode(int vk, int *ext) {
 extern void isaac_input_key(uint32_t vk, uint32_t scancode, int extended, int down);
 void isaac_native_pump_keys(void) {
     static uint8_t prev[512];
+    static int last_tick_frame = -1;
+    int tick = (g_frame_count != last_tick_frame);
+    if (tick) last_tick_frame = g_frame_count;
+    double now = input_now_ms();
+
+    uint8_t cur[256];
+    INPUT_LOCK();
     for (int vk = 1; vk < 256; ++vk) {
-        if (g_keys[vk] != prev[vk]) {
+        int latched = (g_key_hold[vk] > 0) || (g_key_hold_until[vk] > now);
+        uint8_t want = (g_keys[vk] || latched) ? 1u : 0u;
+        cur[vk] = want;
+        if (tick && g_key_hold[vk] > 0 && prev[vk]) {
+            --g_key_hold[vk];
+        }
+        if (g_key_hold_until[vk] > 0.0 && now >= g_key_hold_until[vk]) {
+            g_key_hold_until[vk] = 0.0;
+        }
+    }
+    INPUT_UNLOCK();
+
+    for (int vk = 1; vk < 256; ++vk) {
+        if (cur[vk] != prev[vk]) {
             int ext = 0;
             uint32_t sc = vk_to_scancode(vk, &ext);
-            isaac_input_key((uint32_t)vk, sc, ext, g_keys[vk] ? 1 : 0);
-            prev[vk] = g_keys[vk];
+            isaac_input_key((uint32_t)vk, sc, ext, cur[vk] ? 1 : 0);
+            prev[vk] = cur[vk];
         }
     }
 }
@@ -559,17 +643,54 @@ int isaac_input_poll_js(int frame, int32_t *out) {
 }
 
 int isaac_xinput_state_js(int slot, uint8_t *out) {
-    if (slot < 0 || slot >= 4 || !g_pads[slot].connected || !out) return 0;
+    if (slot < 0 || slot >= 4 || !out) return 0;
+    static int last_pad_frame[4] = { -1, -1, -1, -1 };
+    int tick = (g_frame_count != last_pad_frame[slot]);
+    if (tick) last_pad_frame[slot] = g_frame_count;
+    double now = input_now_ms();
+
+    isaac_pad_state_t st;
+    INPUT_LOCK();
+    st = g_pads[slot];
+    if (st.connected) {
+        for (int b = 0; b < 16; ++b) {
+            int latched = (g_pad_btn_hold[slot][b] > 0) || (g_pad_btn_hold_until[slot][b] > now);
+            if (latched) {
+                st.buttons |= (uint16_t)(1u << b);
+                if (tick && g_pad_btn_hold[slot][b] > 0) --g_pad_btn_hold[slot][b];
+            }
+            if (g_pad_btn_hold_until[slot][b] > 0.0 && now >= g_pad_btn_hold_until[slot][b]) {
+                g_pad_btn_hold_until[slot][b] = 0.0;
+            }
+        }
+        if (g_pad_lt_hold[slot] > 0 || g_pad_lt_hold_until[slot] > now) {
+            if (st.lt < 255) st.lt = 255;
+            if (tick && g_pad_lt_hold[slot] > 0) --g_pad_lt_hold[slot];
+        }
+        if (g_pad_lt_hold_until[slot] > 0.0 && now >= g_pad_lt_hold_until[slot]) {
+            g_pad_lt_hold_until[slot] = 0.0;
+        }
+        if (g_pad_rt_hold[slot] > 0 || g_pad_rt_hold_until[slot] > now) {
+            if (st.rt < 255) st.rt = 255;
+            if (tick && g_pad_rt_hold[slot] > 0) --g_pad_rt_hold[slot];
+        }
+        if (g_pad_rt_hold_until[slot] > 0.0 && now >= g_pad_rt_hold_until[slot]) {
+            g_pad_rt_hold_until[slot] = 0.0;
+        }
+    }
+    INPUT_UNLOCK();
+
+    if (!st.connected) return 0;
     memset(out, 0, 16);
     uint32_t pkt = ++g_xi_pkt;
-    memcpy(out + 0, &pkt, 4);                  /* dwPacketNumber */
-    memcpy(out + 4, &g_pads[slot].buttons, 2); /* wButtons */
-    out[6] = g_pads[slot].lt;                  /* bLeftTrigger */
-    out[7] = g_pads[slot].rt;                  /* bRightTrigger */
-    memcpy(out + 8,  &g_pads[slot].lx, 2);     /* sThumbLX */
-    memcpy(out + 10, &g_pads[slot].ly, 2);     /* sThumbLY */
-    memcpy(out + 12, &g_pads[slot].rx, 2);     /* sThumbRX */
-    memcpy(out + 14, &g_pads[slot].ry, 2);     /* sThumbRY */
+    memcpy(out + 0, &pkt, 4);        /* dwPacketNumber */
+    memcpy(out + 4, &st.buttons, 2); /* wButtons */
+    out[6] = st.lt;                  /* bLeftTrigger */
+    out[7] = st.rt;                  /* bRightTrigger */
+    memcpy(out + 8,  &st.lx, 2);     /* sThumbLX */
+    memcpy(out + 10, &st.ly, 2);     /* sThumbLY */
+    memcpy(out + 12, &st.rx, 2);     /* sThumbRX */
+    memcpy(out + 14, &st.ry, 2);     /* sThumbRY */
     return 1;
 }
 

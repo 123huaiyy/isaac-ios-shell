@@ -428,8 +428,8 @@ public final class IsaacAutoCompatEngine {
         if lowName.contains("goodtrip") || lowName.contains("good trip") {
             shortcuts.append(IsaacModShortcut(modFolder: folder, label: "快速传送", keyCode: 0x09, hint: "按 Tab 打开小地图传送"))
         }
-        if usesMCM && shortcuts.isEmpty {
-            // Ensure MCM button is suggested if MCM is installed
+        if usesMCM && !shortcuts.contains(where: { $0.keyCode == 0x4C }) {
+            shortcuts.append(IsaacModShortcut(modFolder: folder, label: "MCM 设置", keyCode: 0x4C, hint: "按 L 打开 Mod Config Menu"))
         }
 
         // 8. Heavy mod RAM advisory (iOS Jetsam guard)

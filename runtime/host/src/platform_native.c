@@ -434,8 +434,40 @@ void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir) 
         seed_tree_recursive(sub, "data");
         snprintf(sub, sizeof(sub), "%s/saves", docs_dir);
         seed_tree_recursive(sub, "saves");
-        /* Also seed root options.ini / persistentgamedata*.dat if present */
-        seed_tree_recursive(docs_dir, "");
+        /* Seed top-level files in docs_dir (options.ini / persistentgamedata*.dat) without re-recursing mods/data/saves */
+#if defined(_WIN32)
+        snprintf(sub, sizeof(sub), "%s\\*", docs_dir);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(sub, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    char hchild[1024];
+                    snprintf(hchild, sizeof(hchild), "%s\\%s", docs_dir, fd.cFileName);
+                    vmap_add(fd.cFileName, hchild, fd.nFileSizeLow);
+                    isaac_fs_seed_lazy(fd.cFileName, fd.nFileSizeLow);
+                }
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+#else
+        DIR *d = opendir(docs_dir);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                char hchild[1024];
+                snprintf(hchild, sizeof(hchild), "%s/%s", docs_dir, de->d_name);
+                struct stat st;
+                if (stat(hchild, &st) == 0 && S_ISREG(st.st_mode)) {
+                    uint32_t sz = (uint32_t)st.st_size;
+                    vmap_add(de->d_name, hchild, sz);
+                    isaac_fs_seed_lazy(de->d_name, sz);
+                }
+            }
+            closedir(d);
+        }
+#endif
     }
     fprintf(stderr, "[isaac][vfs] mounted %u native files (bundle=%s, docs=%s)\n",
             g_vmap_n, g_bundle_root, g_docs_root);

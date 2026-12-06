@@ -18,6 +18,7 @@ final class IsaacGLView: UIView {
 
     private func commonInit() {
         isOpaque = true
+        backgroundColor = .black
         contentScaleFactor = UIScreen.main.scale
         if let glLayer = layer as? CAEAGLLayer {
             glLayer.isOpaque = true
@@ -68,31 +69,77 @@ final class IsaacAppViewModel: ObservableObject {
         generatedAt: 0, mods: [], activeShortcuts: [], lastCrashCulprit: nil, lastCrashReason: nil
     )
     @Published var bootError: String? = nil
+    @Published var lastCrashLog: String? = nil
+    @Published var liveBootLog: String = ""
+    @Published var bootStage: String = "就绪"
     @Published var engineStarted: Bool = false
+    @Published var renderedFirstFrame: Bool = false
     @Published var bootHealthyMarked: Bool = false
     @Published var targetFPS: Int = 60
+    @Published var hasSegsFile: Bool = false
+    @Published var hasResourcesDir: Bool = false
+    @Published var hasLiftedDylib: Bool = false
 
     let documentsURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
 
-    func bootstrapAndLaunch() {
+    private var preparedOnce = false
+
+    func prepareLauncher() {
+        guard !preparedOnce else { return }
+        preparedOnce = true
+
+        let docsIsaac = IsaacAutoCompatEngine.shared.isaacRootURL(documentsURL: documentsURL)
+        try? FileManager.default.createDirectory(at: docsIsaac, withIntermediateDirectories: true)
+
+        // Read previous crash report BEFORE redirecting stderr for this run
+        let prevCrash = readBridgeString { buf, cap in
+            isaac_bridge_read_last_crash(buf, cap)
+        }
+        isaac_bridge_setup_logging(docsIsaac.path)
+        if prevCrash.isEmpty {
+            let crashAfterSetup = readBridgeString { buf, cap in
+                isaac_bridge_read_last_crash(buf, cap)
+            }
+            if !crashAfterSetup.isEmpty { lastCrashLog = crashAfterSetup }
+        } else {
+            lastCrashLog = prevCrash
+        }
+
+        // Seed bundled REPENTOGON scripts & inspect payload files
+        syncBundledRepentogonIfNeeded()
+        compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: false)
+
+        let bundleURL = Bundle.main.bundleURL
+        let fm = FileManager.default
+        hasSegsFile = fm.fileExists(atPath: bundleURL.appendingPathComponent("isaac.segs.bin").path)
+            || fm.fileExists(atPath: docsIsaac.appendingPathComponent("isaac.segs.bin").path)
+        hasResourcesDir = fm.fileExists(atPath: bundleURL.appendingPathComponent("resources").path)
+            || fm.fileExists(atPath: docsIsaac.appendingPathComponent("resources").path)
+        let fwDylib = Bundle.main.privateFrameworksURL?.appendingPathComponent("libisaac_lifted.dylib").path ?? ""
+        hasLiftedDylib = (!fwDylib.isEmpty && fm.fileExists(atPath: fwDylib))
+            || fm.fileExists(atPath: bundleURL.appendingPathComponent("Frameworks/libisaac_lifted.dylib").path)
+            || fm.fileExists(atPath: docsIsaac.appendingPathComponent("libisaac_lifted.dylib").path)
+
+        refreshLogs()
+    }
+
+    func launchGame() {
         guard !engineStarted else { return }
+        bootError = nil
         engineStarted = true
 
-        // 1. Seed bundled REPENTOGON v1.9.7.20 Lua compatibility layer into Documents/Isaac/mods/repentogon/ if present
-        syncBundledRepentogonIfNeeded()
-
-        // 2. Run IsaacAutoCompat 8-pass pre-boot scan/repair + Crash Sentinel inspection
+        // Re-run AutoCompat with boot sentinel armed so crash-quarantine protects startup
         compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: true)
 
-        // 3. Configure physical Bluetooth/MFi controller monitoring & saved EOS Co-op profile
+        // Configure physical Bluetooth/MFi controller monitoring & saved EOS Co-op profile
         isaac_bridge_start_controller_monitor()
         let nick = UserDefaults.standard.string(forKey: "isaac.coop.nickname") ?? UIDevice.current.name
         let relayHost = UserDefaults.standard.string(forKey: "isaac.coop.relayHost") ?? ""
-        let relayPort = UInt16(max(1, min(65535, UserDefaults.standard.integer(forKey: "isaac.coop.relayPort") == 0 ? 25093 : UserDefaults.standard.integer(forKey: "isaac.coop.relayPort"))))
+        let savedPort = UserDefaults.standard.integer(forKey: "isaac.coop.relayPort")
+        let relayPort = UInt16(max(1, min(65535, savedPort == 0 ? 25093 : savedPort)))
         let roomCode = UserDefaults.standard.string(forKey: "isaac.coop.roomCode") ?? ""
         isaac_bridge_coop_configure(nick, relayHost, relayPort, roomCode)
 
-        // 4. Locate bundled or Documents-placed game payload (isaac.segs.bin + resources/ + Frameworks/libisaac_lifted.dylib)
         let bundleURL = Bundle.main.bundleURL
         let docsIsaac = IsaacAutoCompatEngine.shared.isaacRootURL(documentsURL: documentsURL)
         let segsCandidates = [
@@ -100,7 +147,8 @@ final class IsaacAppViewModel: ObservableObject {
             docsIsaac.appendingPathComponent("isaac.segs.bin"),
         ]
         guard let segsURL = segsCandidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-            bootError = "未找到本地打包的 isaac.segs.bin 与游戏资源包。请在电脑上运行 scripts/package_local_ipa.ps1 将你本地的《以撒的结合 Repentance+ v1.9.7.20》资源注入此壳包后重签安装。"
+            bootError = "未找到 isaac.segs.bin，请使用本地完整包或将 isaac.segs.bin 与 resources/ 放入 Files/Isaac/ 目录。"
+            engineStarted = false
             IsaacAutoCompatEngine.shared.markBootHealthy(documentsURL: documentsURL)
             return
         }
@@ -109,34 +157,65 @@ final class IsaacAppViewModel: ObservableObject {
             ? bundleURL.path
             : docsIsaac.path
 
-        var errBuf = [CChar](repeating: 0, count: 512)
+        var errBuf = [CChar](repeating: 0, count: 1024)
         if !isaac_bridge_load_lifted_dylib(nil, &errBuf, Int32(errBuf.count)) {
             let docsDylib = docsIsaac.appendingPathComponent("libisaac_lifted.dylib").path
             if !FileManager.default.fileExists(atPath: docsDylib) ||
                !isaac_bridge_load_lifted_dylib(docsDylib, &errBuf, Int32(errBuf.count)) {
-                bootError = "无法加载原生 ARM64 静态重编译模块 libisaac_lifted.dylib：\(String(cString: errBuf))"
+                bootError = "无法加载 libisaac_lifted.dylib：\n\(String(cString: errBuf))"
+                engineStarted = false
                 IsaacAutoCompatEngine.shared.markBootHealthy(documentsURL: documentsURL)
+                refreshLogs()
                 return
             }
         }
 
         if !isaac_bridge_start_engine(segsURL.path, gameDir, docsIsaac.path, &errBuf, Int32(errBuf.count)) {
-            bootError = "引擎启动失败：\(String(cString: errBuf))"
+            bootError = "引擎启动失败：\n\(String(cString: errBuf))"
+            engineStarted = false
             IsaacAutoCompatEngine.shared.markBootHealthy(documentsURL: documentsURL)
+            refreshLogs()
             return
         }
 
-        // 5. Clear Crash Sentinel once the engine presents its first stable frames
+        // Poll live boot progress & clear Crash Sentinel once frames render
         Task {
-            for _ in 0..<240 {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                if isaac_bridge_frame_count() >= 5 {
+            for _ in 0..<400 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                refreshLogs()
+                let fc = isaac_bridge_frame_count()
+                if fc >= 1 && !renderedFirstFrame {
+                    renderedFirstFrame = true
+                }
+                if fc >= 5 && !bootHealthyMarked {
                     IsaacAutoCompatEngine.shared.markBootHealthy(documentsURL: documentsURL)
                     bootHealthyMarked = true
                     break
                 }
+                if !isaac_bridge_is_running() && fc == 0 {
+                    bootError = "引擎在启动阶段退出（\(bootStage)）。请点击下方「查看诊断日志」复制日志反馈。"
+                    engineStarted = false
+                    break
+                }
             }
         }
+    }
+
+    func refreshLogs() {
+        bootStage = readBridgeString { buf, cap in isaac_bridge_get_boot_stage(buf, cap) }
+        liveBootLog = readBridgeString(capacity: 16384) { buf, cap in isaac_bridge_read_boot_log(buf, cap) }
+    }
+
+    func clearCrashLog() {
+        isaac_bridge_clear_last_crash()
+        lastCrashLog = nil
+    }
+
+    private func readBridgeString(capacity: Int = 8192, _ fn: (UnsafeMutablePointer<CChar>, Int32) -> Int32) -> String {
+        var buf = [CChar](repeating: 0, count: capacity)
+        let n = fn(&buf, Int32(capacity))
+        if n <= 0 { return "" }
+        return String(cString: buf)
     }
 
     private func syncBundledRepentogonIfNeeded() {
@@ -148,7 +227,6 @@ final class IsaacAppViewModel: ObservableObject {
         if let items = try? fm.contentsOfDirectory(at: bundledRgon, includingPropertiesForKeys: nil) {
             for src in items {
                 let dst = dstRgon.appendingPathComponent(src.lastPathComponent)
-                // Always refresh core scripts while preserving user-generated modscan.lua
                 if src.lastPathComponent == "modscan.lua" && fm.fileExists(atPath: dst.path) { continue }
                 try? fm.removeItem(at: dst)
                 try? fm.copyItem(at: src, to: dst)
@@ -164,6 +242,7 @@ struct IsaacRootView: View {
     @State private var showingMods = false
     @State private var showingWorkshop = false
     @State private var showingCoop = false
+    @State private var showingLogs = false
 
     var body: some View {
         ZStack {
@@ -172,33 +251,7 @@ struct IsaacRootView: View {
             IsaacGLSurfaceView()
                 .ignoresSafeArea()
 
-            if let err = model.bootError {
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.octagon.fill")
-                        .font(.system(size: 48))
-                        .foregroundColor(.orange)
-                    Text("The Binding of Isaac: Repentance+ iOS")
-                        .font(.title3.bold())
-                        .foregroundColor(.white)
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.88))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    HStack(spacing: 12) {
-                        Button("Mod 适配管理") { showingMods = true }
-                            .buttonStyle(.borderedProminent)
-                        Button("工坊 / N 网") { showingWorkshop = true }
-                            .buttonStyle(.bordered)
-                        Button("联机设置") { showingCoop = true }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                .padding(24)
-                .background(Color.black.opacity(0.82))
-                .cornerRadius(16)
-                .padding(20)
-            } else {
+            if model.renderedFirstFrame {
                 IsaacTouchOverlayView(
                     modShortcuts: model.compatReport.activeShortcuts,
                     editMode: $editLayout,
@@ -207,10 +260,12 @@ struct IsaacRootView: View {
                     onOpenCoop: { showingCoop = true },
                     targetFPS: $model.targetFPS
                 )
+            } else {
+                launcherOverlay
             }
         }
         .onAppear {
-            model.bootstrapAndLaunch()
+            model.prepareLauncher()
         }
         .sheet(isPresented: $showingMods) {
             IsaacModManagerView(report: $model.compatReport, documentsURL: model.documentsURL)
@@ -220,6 +275,146 @@ struct IsaacRootView: View {
         }
         .sheet(isPresented: $showingCoop) {
             IsaacCoopView()
+        }
+        .sheet(isPresented: $showingLogs) {
+            diagnosticLogSheet
+        }
+    }
+
+    private var launcherOverlay: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                Text("以撒的结合：忏悔+ iOS 原生版")
+                    .font(.title2.bold())
+                    .foregroundColor(.white)
+                Text("v1.9.7.20.J514 · ARM64 No-JIT · OpenGL ES 3.0")
+                    .font(.caption.monospaced())
+                    .foregroundColor(.white.opacity(0.7))
+
+                HStack(spacing: 10) {
+                    statusPill("镜像", ok: model.hasSegsFile)
+                    statusPill("资源包", ok: model.hasResourcesDir)
+                    statusPill("ARM64引擎", ok: model.hasLiftedDylib)
+                    statusPill("Mod \(model.compatReport.mods.count)", ok: true)
+                }
+
+                if let crash = model.lastCrashLog, !crash.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("检测到上次运行异常日志", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.bold())
+                                .foregroundColor(.orange)
+                            Spacer()
+                            Button("复制") { UIPasteboard.general.string = crash }
+                                .font(.caption.bold())
+                            Button("清除") { model.clearCrashLog() }
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(String(crash.prefix(700)))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.9))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(10)
+                    .background(Color.red.opacity(0.22))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.5), lineWidth: 1))
+                    .cornerRadius(10)
+                }
+
+                if let err = model.bootError {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(10)
+                        .background(Color.white.opacity(0.08))
+                        .cornerRadius(10)
+                }
+
+                if model.engineStarted {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(.white)
+                        Text(model.bootStage)
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cyan)
+                    }
+                    .padding(.vertical, 8)
+                } else {
+                    Button {
+                        model.launchGame()
+                    } label: {
+                        Label("启动《以撒的结合 忏悔+》", systemImage: "play.fill")
+                            .font(.headline)
+                            .frame(maxWidth: 320)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                }
+
+                HStack(spacing: 10) {
+                    Button("Mod 适配管理") { showingMods = true }.buttonStyle(.bordered)
+                    Button("工坊 / N 网") { showingWorkshop = true }.buttonStyle(.bordered)
+                    Button("联机设置") { showingCoop = true }.buttonStyle(.bordered)
+                    Button("查看诊断日志") {
+                        model.refreshLogs()
+                        showingLogs = true
+                    }.buttonStyle(.bordered)
+                }
+                .font(.caption.bold())
+            }
+            .padding(20)
+            .frame(maxWidth: 640)
+            .background(Color.black.opacity(0.84))
+            .cornerRadius(16)
+            .padding(16)
+        }
+    }
+
+    private func statusPill(_ title: String, ok: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(ok ? Color.green : Color.red).frame(width: 7, height: 7)
+            Text(title).font(.caption2.bold()).foregroundColor(.white)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.12))
+        .clipShape(Capsule())
+    }
+
+    private var diagnosticLogSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let crash = model.lastCrashLog, !crash.isEmpty {
+                        Text("=== 上次崩溃日志 (last_crash.txt) ===")
+                            .font(.caption.bold()).foregroundColor(.orange)
+                        Text(crash)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    Text("=== 当前启动日志 (ios_boot.log) ===")
+                        .font(.caption.bold()).foregroundColor(.cyan)
+                    Text(model.liveBootLog.isEmpty ? "(暂无日志)" : model.liveBootLog)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("iOS 运行诊断日志")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("复制全部") {
+                        let all = [model.lastCrashLog ?? "", model.liveBootLog].joined(separator: "\n\n")
+                        UIPasteboard.general.string = all
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { showingLogs = false }
+                }
+            }
         }
     }
 }

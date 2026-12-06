@@ -1,10 +1,14 @@
 /* ios_gl_eagl.mm -- Native iOS OpenGL ES 3.0 (EAGL) + CAEAGLLayer + CADisplayLink host.
  *
- * Critical iOS EAGL contract:
- *   On iOS, OpenGL ES has no window-system FBO 0! The CAEAGLLayer color renderbuffer
- *   is attached to a real FBO (`g_ios_default_fbo`). Every guest `glBindFramebuffer(target, 0)`
- *   is transparently redirected to `g_ios_default_fbo` via `isaac_ios_default_fbo()`,
- *   and `glGetIntegerv(GL_FRAMEBUFFER_BINDING)` returns 0 whenever `g_ios_default_fbo` is bound!
+ * Critical iOS EAGL contracts:
+ *   1. On iOS, OpenGL ES has no window-system FBO 0! The CAEAGLLayer color renderbuffer
+ *      is attached to a real FBO (`g_default_fbo`). Every guest `glBindFramebuffer(target, 0)`
+ *      is transparently redirected to `g_default_fbo` via `isaac_ios_default_fbo()`,
+ *      and `glGetIntegerv(GL_FRAMEBUFFER_BINDING)` returns 0 whenever `g_default_fbo` is bound!
+ *   2. `[EAGLContext renderbufferStorage:fromDrawable:g_eagl_layer]` MUST be invoked on
+ *      the Main Thread (CoreAnimation requirement on iOS 16/17/18) with non-zero layer bounds.
+ *      If the layer hasn't completed layout yet, a temporary 1280x720 RGBA8 backing keeps the
+ *      FBO complete until layoutSubviews triggers a clean rebuild.
  */
 #if defined(__APPLE__)
 #import <TargetConditionals.h>
@@ -33,6 +37,7 @@ static int    g_target_fps = 60;
 static dispatch_semaphore_t g_vsync_sem = nil;
 static CADisplayLink *g_display_link = nil;
 static volatile int g_surface_dirty = 0;
+static volatile int g_has_drawable_backing = 0;
 
 @interface IsaacVSyncProxy : NSObject
 - (void)onTick:(CADisplayLink *)link;
@@ -58,7 +63,7 @@ void   isaac_ios_get_drawable_size(int *w_out, int *h_out) {
 }
 
 static void ios_gl_rebuild_storage(void) {
-    if (!g_eagl_ctx || !g_eagl_layer) return;
+    if (!g_eagl_ctx) return;
     [EAGLContext setCurrentContext:g_eagl_ctx];
 
     GLint prev_fbo = 0, prev_rb = 0;
@@ -71,11 +76,42 @@ static void ios_gl_rebuild_storage(void) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
     glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
-    [g_eagl_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:g_eagl_layer];
-    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &g_backing_w);
-    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &g_backing_h);
-    if (g_backing_w <= 0) g_backing_w = 1280;
-    if (g_backing_h <= 0) g_backing_h = 720;
+
+    __block BOOL attached = NO;
+    CAEAGLLayer *layer = g_eagl_layer;
+    if (layer) {
+        void (^attachBlock)(void) = ^{
+            CGRect b = layer.bounds;
+            if (b.size.width >= 1.0 && b.size.height >= 1.0) {
+                [EAGLContext setCurrentContext:g_eagl_ctx];
+                glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
+                attached = [g_eagl_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            attachBlock();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), attachBlock);
+            [EAGLContext setCurrentContext:g_eagl_ctx];
+            glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+            glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
+        }
+    }
+
+    if (attached) {
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &g_backing_w);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &g_backing_h);
+        g_has_drawable_backing = (g_backing_w > 0 && g_backing_h > 0) ? 1 : 0;
+    } else {
+        g_has_drawable_backing = 0;
+    }
+
+    if (!g_has_drawable_backing) {
+        /* Fallback offscreen backing until CAEAGLLayer finishes UIKit layout */
+        g_backing_w = 1280;
+        g_backing_h = 720;
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, g_backing_w, g_backing_h);
+    }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color_rb);
 
     glBindRenderbuffer(GL_RENDERBUFFER, g_depth_rb);
@@ -84,16 +120,21 @@ static void ios_gl_rebuild_storage(void) {
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
-        NSLog(@"[isaac][gl] WARNING: default FBO incomplete (0x%x) %dx%d", status, g_backing_w, g_backing_h);
+        fprintf(stderr, "[isaac][gl] WARNING: default FBO incomplete (0x%x) %dx%d attached=%d\n",
+                status, (int)g_backing_w, (int)g_backing_h, (int)attached);
+    } else {
+        fprintf(stderr, "[isaac][gl] default FBO %u ready (%dx%d, drawable=%d)\n",
+                g_default_fbo, (int)g_backing_w, (int)g_backing_h, g_has_drawable_backing);
     }
     glViewport(0, 0, g_backing_w, g_backing_h);
+
     if (prev_fbo != 0 && (GLuint)prev_fbo != g_default_fbo) {
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
     }
     if (prev_rb != 0) {
         glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
     }
-    g_surface_dirty = 0;
+    g_surface_dirty = g_has_drawable_backing ? 0 : 1;
 }
 
 void isaac_ios_attach_layer(void *caeagl_layer_ptr) {
@@ -149,9 +190,14 @@ int isaac_native_gl_create_context(void) {
             g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
         }
     }
-    if (!g_eagl_ctx) return 0;
+    if (!g_eagl_ctx) {
+        fprintf(stderr, "[isaac][gl] FATAL: failed to create EAGLContext\n");
+        return 0;
+    }
     [EAGLContext setCurrentContext:g_eagl_ctx];
-    if (g_eagl_layer) ios_gl_rebuild_storage();
+    if (!g_default_fbo || g_surface_dirty) {
+        ios_gl_rebuild_storage();
+    }
     return 1;
 }
 
@@ -177,12 +223,14 @@ void isaac_ios_present_frame(void) {
         ios_gl_rebuild_storage();
     }
     isaac_web_present();
-    GLint prev_rb = 0;
-    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
-    glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
-    [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
-    if ((GLuint)prev_rb != g_color_rb) {
-        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+    if (g_has_drawable_backing) {
+        GLint prev_rb = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
+        [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
+        if ((GLuint)prev_rb != g_color_rb) {
+            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+        }
     }
 
     /* Wait for next VSync tick (bounded at 20 ms so engine never stalls in background) */
@@ -193,7 +241,6 @@ void isaac_ios_present_frame(void) {
 
 void isaac_present_js(const uint8_t *px, int w, int h) {
     (void)px; (void)w; (void)h;
-    /* Present is driven directly by isaac_ios_present_frame() in SwapBuffers. */
 }
 
 int isaac_wants_frame_js(unsigned n) { (void)n; return 0; }

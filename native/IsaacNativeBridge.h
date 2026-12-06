@@ -8,6 +8,12 @@
 extern "C" {
 #endif
 
+// Logging & crash signal capture (call before launching engine)
+void isaac_bridge_setup_logging(const char *docs_isaac_dir);
+int  isaac_bridge_read_boot_log(char *out_buf, int out_cap);
+int  isaac_bridge_read_last_crash(char *out_buf, int out_cap);
+void isaac_bridge_clear_last_crash(void);
+
 // Lifecycle & dlopen loader for Frameworks/libisaac_lifted.dylib
 bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int err_cap);
 void isaac_bridge_attach_gl_layer(void *caeagl_layer);
@@ -23,6 +29,7 @@ bool isaac_bridge_start_engine(const char *segs_path,
 void isaac_bridge_request_stop(void);
 bool isaac_bridge_is_running(void);
 int  isaac_bridge_frame_count(void);
+int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap);
 
 // Input bridge (Virtual touch buttons/sticks + keyboard + GCController slots 0..3)
 void isaac_bridge_set_key(int vk, bool down);

@@ -19,7 +19,15 @@
     <key>CFBundleShortVersionString</key>
     <string>1.9.7.20</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>iPhoneOS</string>
+    </array>
+    <key>DTPlatformName</key>
+    <string>iphoneos</string>
+    <key>DTSDKName</key>
+    <string>iphoneos18.5</string>
     <key>CFBundleIcons</key>
     <dict>
         <key>CFBundlePrimaryIcon</key>
@@ -28,8 +36,6 @@
             <array>
                 <string>AppIcon60x60</string>
             </array>
-            <key>CFBundleIconName</key>
-            <string>AppIcon</string>
         </dict>
     </dict>
     <key>CFBundleIcons~ipad</key>
@@ -41,8 +47,6 @@
                 <string>AppIcon60x60</string>
                 <string>AppIcon76x76</string>
             </array>
-            <key>CFBundleIconName</key>
-            <string>AppIcon</string>
         </dict>
     </dict>
     <key>LSRequiresIPhoneOS</key>

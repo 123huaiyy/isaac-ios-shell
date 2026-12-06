@@ -172,9 +172,10 @@ def main() -> int:
     link_cmd = [
         str(LD64_LLD),
         "-arch", "arm64",
-        "-platform_version", "ios", "16.0", "16.0",
+        "-platform_version", "ios", "16.0", "18.5",
         "-dylib",
         "-install_name", "@rpath/libisaac_lifted.dylib",
+        "-rpath", "@loader_path",
         "-fixup_chains",
         "-u", "_isaac_lifted_module_register",
         f"@{rsp.as_posix()}",
@@ -189,6 +190,30 @@ def main() -> int:
         print("[FAIL] ld64.lld link failed:", file=sys.stderr)
         print(r.stderr[:4000], file=sys.stderr)
         return r.returncode
+
+    # CRITICAL Apple iOS arm64 dyld4/XNU/codesign requirement:
+    # Every LC_SEGMENT_64 (including __LINKEDIT!) MUST have vmsize aligned to 16 KiB (0x4000).
+    # ld64.lld leaves __LINKEDIT.vmsize == filesize (unaligned), which breaks iOS dyld/ldid/zsign!
+    import struct
+    raw = bytearray(out_dylib.read_bytes())
+    magic, _, _, _, ncmds, sizeofcmds, _ = struct.unpack_from("<IIIIIII", raw, 0)
+    assert magic == 0xFEEDFACF, f"unexpected Mach-O magic {hex(magic)}"
+    off = 32  # sizeof(mach_header_64)
+    patched = 0
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", raw, off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            segname = raw[off + 8 : off + 24].split(b"\x00", 1)[0].decode("ascii", "ignore")
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", raw, off + 24)
+            aligned_vm = (vmsize + 0x3FFF) & ~0x3FFF
+            if aligned_vm != vmsize:
+                struct.pack_into("<Q", raw, off + 32, aligned_vm)
+                print(f"[macho] Aligned {segname}.vmsize: {hex(vmsize)} -> {hex(aligned_vm)} (16 KiB iOS page)")
+                patched += 1
+            assert (vmaddr & 0x3FFF) == 0, f"{segname}.vmaddr {hex(vmaddr)} not 16 KiB aligned"
+        off += cmdsize
+    if patched:
+        out_dylib.write_bytes(bytes(raw))
 
     sz_mb = out_dylib.stat().st_size / (1024.0 * 1024.0)
     print(f"[SUCCESS] Linked {out_dylib} ({sz_mb:.2f} MiB) in {time.time() - t_link:.1f}s (total {time.time() - t0:.1f}s)!")

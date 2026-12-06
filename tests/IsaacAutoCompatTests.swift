@@ -115,10 +115,9 @@ struct IsaacAutoCompatTestRunner {
         assertTrue(fixedXml.contains("CoolItem.png"), "XML APFS case repair failed: \(fixedXml)")
 
         let fixedShader = try String(contentsOf: nestedRoot.appendingPathComponent("content/shaders.xml"), encoding: .utf8)
-        assertTrue(fixedShader.contains("#version 300 es"), "Shader missing #version 300 es: \(fixedShader)")
-        assertTrue(fixedShader.contains("precision mediump float;"), "Shader missing GLES3 precision qualifier")
-        assertTrue(fixedShader.contains("texture(") && !fixedShader.contains("texture2D("), "Shader did not rewrite texture2D -> texture")
-        assertTrue(fixedShader.contains("out vec4 _isaac_FragColor;") && !fixedShader.contains("gl_FragColor"), "Shader did not rewrite gl_FragColor")
+        assertTrue(fixedShader.contains("// [IsaacAutoCompat]") && !fixedShader.contains("\n#version 120"), "Desktop #version 120 was not neutralized for GLES: \(fixedShader)")
+        assertTrue(fixedShader.contains("precision highp float;"), "Shader missing GLES precision highp float qualifier")
+        assertTrue(fixedShader.contains("precision highp int;"), "Shader missing GLES precision highp int qualifier")
 
         // Verify Pass 5 (REPENTOGON modscan.lua generated)
         let modscanPath = modsDir.appendingPathComponent("repentogon/modscan.lua")

@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from patch_lifted_v19720 import patch_sprite_paths
+from patch_lifted_v19720 import patch_game_language, patch_sprite_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = Path("E:/llvm-mingw/llvm-mingw-20261117-ucrt-x86_64/bin/x86_64-w64-mingw32-clang.exe")
@@ -168,6 +168,7 @@ def main():
 
     # 3. Compile all 39 lifted TUs + dispatch_tbl.c in parallel!
     patch_sprite_paths(GU_DIR)
+    patch_game_language(GU_DIR)
     lift_files = sorted(GU_DIR.glob("lifted_*.c")) + [GU_DIR / "dispatch_tbl.c"]
     lift_flags = [
         "-O1", "-std=gnu11", "-w",

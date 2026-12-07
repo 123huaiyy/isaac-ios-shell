@@ -186,6 +186,13 @@ static void *engine_thread_entry(void *arg) {
     @autoreleasepool {
         g_engine_running = true;
         setenv("ISAAC_LOW_RAM", "1", 0);
+        NSString *preferredLanguage = NSLocale.preferredLanguages.firstObject;
+        NSString *gameRoot = [NSString stringWithUTF8String:g_bundle_dir];
+        NSString *chinesePack = [gameRoot stringByAppendingPathComponent:@"resources/packed/repentance_zh.a"];
+        BOOL useChinese = [preferredLanguage hasPrefix:@"zh"] &&
+            [NSFileManager.defaultManager fileExistsAtPath:chinesePack];
+        setenv("ISAAC_GAME_LANGUAGE", useChinese ? "zh" : "en", 1);
+        fprintf(stderr, "[IsaacBridge] game language=%s\n", useChinese ? "zh" : "en");
         if (g_docs_dir[0]) {
             chdir(g_docs_dir);
         }
@@ -263,7 +270,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v10 Frame Pacing) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v11 Language and Frame Pacing) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -517,7 +524,7 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 static CGFloat isaacDrawableScale(CGSize bounds) {
     const CGFloat screenScale = fmin(UIScreen.mainScreen.scale, 2.0);
     const CGFloat viewArea = bounds.width * bounds.height;
-    const CGFloat maxDrawablePixels = 1000000.0;
+    const CGFloat maxDrawablePixels = 800000.0;
     // Limit GPU fill on large displays. UIKit controls still use view points.
     return viewArea > 0.0 ? fmin(screenScale, sqrt(maxDrawablePixels / viewArea)) : screenScale;
 }

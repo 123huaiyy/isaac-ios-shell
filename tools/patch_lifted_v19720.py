@@ -1,4 +1,4 @@
-"""Apply the v1.9.7.20.J514 sprite-path fix to generated C before compilation."""
+"""Apply v1.9.7.20.J514 fixes to generated C before compilation."""
 
 from pathlib import Path
 
@@ -59,3 +59,41 @@ def patch_sprite_paths(lift_dir: Path) -> None:
         text = first_line + "\n" + LOG_DECL + rest
     source.write_text(text, encoding="utf-8", newline="\n")
     print(f"[lift] Applied J514 sprite-path fix to {source.name}", flush=True)
+
+
+def patch_game_language(lift_dir: Path) -> None:
+    function = "void sub_0096a380(CpuState *restrict s) {"
+    locations = ("96a38a", "96a3ad", "96a3bb", "96a3c8", "96a3e8", "96a3f6")
+    # J514 selects English (0) in both resource maps at boot. Preserve the
+    # original map lookups and only substitute the requested language ID.
+    selector = (
+        '\n  const char *locale = getenv("ISAAC_GAME_LANGUAGE");\n'
+        "  const uint32_t language = locale && locale[0] == 'z' && locale[1] == 'h' && locale[2] == 0 ? 13u : 0u;"
+    )
+    matches = [path for path in sorted(lift_dir.glob("lifted_*.c"))
+               if function.encode("ascii") in path.read_bytes()]
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one J514 language selector in {lift_dir}, found {len(matches)}")
+    source = matches[0]
+    text = source.read_text(encoding="utf-8")
+    start = text.index(function)
+    end = text.index("\n}", start)
+    body = text[start:end]
+    if selector in body:
+        return
+    for location in locations:
+        marker = f"RECOMP_VA(0x{location}u);"
+        if body.count(marker) != 1:
+            raise RuntimeError(f"Unexpected J514 language selector at 0x{location}")
+        begin = body.index(marker)
+        stop = body.index("\n  RECOMP_VA", begin)
+        instruction = body[begin:stop]
+        if "((uint32_t)0x0u)" not in instruction:
+            raise RuntimeError(f"Expected English default at 0x{location}")
+        body = body[:begin] + instruction.replace("((uint32_t)0x0u)", "language") + body[stop:]
+    body = body.replace(function, function + selector, 1)
+    text = text[:start] + body + text[end:]
+    if "#include <stdlib.h>" not in text:
+        text = "#include <stdlib.h>\n" + text
+    source.write_text(text, encoding="utf-8", newline="\n")
+    print(f"[lift] Applied J514 language selection to {source.name}", flush=True)

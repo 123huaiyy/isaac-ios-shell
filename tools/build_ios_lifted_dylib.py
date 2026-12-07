@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from patch_lifted_v19720 import patch_sprite_paths
+from patch_lifted_v19720 import patch_game_language, patch_sprite_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 LLVM_BIN = Path("E:/LLVM/bin")
@@ -127,6 +127,7 @@ def main() -> int:
 
     jobs: list[tuple[Path, Path, list[str]]] = []
     patch_sprite_paths(GU_DIR)
+    patch_game_language(GU_DIR)
     lifted_tus = sorted(GU_DIR.glob("lifted_*.c"))
     for src in lifted_tus:
         jobs.append((src, OBJ_DIR / f"{src.stem}.o", lifted_flags))

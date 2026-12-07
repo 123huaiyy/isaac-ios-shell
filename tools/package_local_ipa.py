@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import struct
 import sys
 import time
 import zipfile
@@ -25,16 +26,51 @@ LIFTED_DYLIB = ROOT / "work" / "v19720" / "ios_out" / "libisaac_lifted.dylib"
 SEGS_BIN = ROOT / "work" / "v19720" / "host" / "isaac.segs.bin"
 
 STORE_EXTS = {".a", ".png", ".ogg", ".ogv", ".jpg", ".jpeg", ".zip", ".mp4", ".wav"}
+LEGACY_CHINESE_OPTIONS = ("optionsextra.png", "optionsmenu.anm2", "optionsmenu.png", "optionsmenudark.png")
 
 
-def append_file(zf: zipfile.ZipFile, src: Path, arcname: str, mode: int, compress: int) -> int:
+def file_entry(src: Path, arcname: str, mode: int, compress: int) -> zipfile.ZipInfo:
     zi = zipfile.ZipInfo(arcname)
     st = src.stat()
     zi.date_time = time.localtime(st.st_mtime)[:6]
     zi.create_system = 3  # Unix
     zi.external_attr = mode << 16
-    data = src.read_bytes()
-    zf.writestr(zi, data, compress_type=compress)
+    zi.compress_type = compress
+    zi.file_size = st.st_size
+    return zi
+
+
+def append_file(zf: zipfile.ZipFile, src: Path, arcname: str, mode: int, compress: int) -> int:
+    zi = file_entry(src, arcname, mode, compress)
+    with src.open("rb") as inp, zf.open(zi, "w", force_zip64=zi.file_size >= zipfile.ZIP64_LIMIT) as out:
+        shutil.copyfileobj(inp, out, length=4 * 1024 * 1024)
+    return zi.file_size
+
+
+def archive_path_hash(path: str) -> tuple[int, int]:
+    first, second = 0x1505, 0x5BB2220E
+    for byte in path.encode("ascii"):
+        first = (first * 33 + byte) & 0xFFFFFFFF
+        second = ((second ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return first, second
+
+
+def append_chinese_archive(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
+    # The shipped Chinese options artwork predates the Repentance+ controls.
+    # With those four index entries absent the engine uses its current menu.
+    # The original archive and all localized artwork bytes stay intact.
+    data = bytearray(src.read_bytes())
+    if len(data) < 16 or data[:7] != b"ARCH000":
+        raise ValueError(f"Unrecognized Chinese resource archive: {src}")
+    table_offset, count = struct.unpack_from("<IH", data, 8)
+    if table_offset < 16 or table_offset + count * 20 != len(data):
+        raise ValueError(f"Invalid Chinese resource archive index: {src}")
+    excluded = {archive_path_hash(f"resources.zh/gfx/ui/main menu/{name}") for name in LEGACY_CHINESE_OPTIONS}
+    rows = [data[pos:pos + 20] for pos in range(table_offset, len(data), 20)]
+    compatible = [row for row in rows if struct.unpack_from("<II", row) not in excluded]
+    struct.pack_into("<H", data, 12, len(compatible))
+    data[table_offset:] = b"".join(compatible)
+    zf.writestr(file_entry(src, arcname, 0o100644, zipfile.ZIP_STORED), data)
     return len(data)
 
 
@@ -59,12 +95,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-dir", type=Path, default=GAME_DIR)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
+    parser.add_argument("--shell-ipa", type=Path, default=SHELL_IPA)
     args = parser.parse_args()
     engine_test_ipa = args.output_dir / "Isaac-Engine-Test-v6.ipa"
     final_ipa = args.output_dir / "Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa"
     res_root = args.game_dir / "resources"
     t0 = time.time()
-    for req in (SHELL_IPA, LIFTED_DYLIB, SEGS_BIN, res_root):
+    for req in (args.shell_ipa, LIFTED_DYLIB, SEGS_BIN, res_root):
         if not req.exists():
             print(f"[ERROR] Missing required input: {req}", file=sys.stderr)
             return 1
@@ -73,7 +110,7 @@ def main() -> int:
 
     # 1. Build Engine-only IPA (~22 MiB) by verbatim-copying the working macOS Shell IPA & appending lifted dylib + segs
     print(f"[ipa] 1/3 Building Engine Test IPA -> {engine_test_ipa.name} (verbatim Shell + lifted dylib + segs)...")
-    shutil.copy2(SHELL_IPA, engine_test_ipa)
+    shutil.copy2(args.shell_ipa, engine_test_ipa)
     with zipfile.ZipFile(engine_test_ipa, "a", allowZip64=True) as zf:
         existing = set(zf.namelist())
         assert "Payload/Isaac.app/Isaac" in existing
@@ -117,7 +154,10 @@ def main() -> int:
                     return 1
             arcname = f"Payload/Isaac.app/GameData/resources/{rel_p.as_posix()}"
             comp = zipfile.ZIP_STORED if p.suffix.lower() in STORE_EXTS else zipfile.ZIP_DEFLATED
-            added_bytes += append_file(zf, p, arcname, 0o100644, comp)
+            if rel_p.as_posix() == "packed/repentance_zh.a":
+                added_bytes += append_chinese_archive(zf, p, arcname)
+            else:
+                added_bytes += append_file(zf, p, arcname, 0o100644, comp)
             added_files += 1
 
     ipa_mb = final_ipa.stat().st_size / (1024.0 * 1024.0)

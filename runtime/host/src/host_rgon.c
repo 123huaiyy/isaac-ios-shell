@@ -34,6 +34,7 @@
  * ISAAC_RGON=0 turns the boot off outright. */
 
 #include "isaac_host.h"
+#include "isaac_mod_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -479,12 +480,11 @@ static int gate_index(lua_State *L) {
             }
             lua_Debug ar;
             if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) && ar.source) {
-                const char *m = strstr(ar.source, "mods/");
-                const char *e = m ? strchr(m + 5, '/') : NULL;
-                if (e && e - (m + 5) < 120) {
+                size_t dn = 0;
+                const char *folder = isaac_mod_folder(ar.source, &dn);
+                if (folder && dn < 120) {
                     char dir[128];
-                    size_t dn = (size_t)(e - (m + 5));
-                    for (size_t i = 0; i < dn; ++i) { char c = m[5 + i]; dir[i] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+                    for (size_t i = 0; i < dn; ++i) dir[i] = isaac_ascii_lower(folder[i]);
                     dir[dn] = 0;
                     lua_getfield(L, lua_upvalueindex(2), dir);
                     if (lua_toboolean(L, -1)) {
@@ -624,7 +624,7 @@ static int rgon_panic(lua_State *L) {
 
 void isaac_rgon_before_chunk(lua_State *L, const char *chunkname) {
     if (!g_hooks_inited) { g_hooks_inited = 1; hooks_reset(NULL); }
-    if (!L || !chunkname || !strstr(chunkname, "mods/")) return;
+    if (!L || !isaac_mod_folder(chunkname, NULL)) return;
     lua_pushlightuserdata(L, &g_boot_key);
     lua_rawget(L, LUA_REGISTRYINDEX);
     const int done = !lua_isnil(L, -1);
@@ -637,6 +637,7 @@ void isaac_rgon_before_chunk(lua_State *L, const char *chunkname) {
         const char *e = getenv("ISAAC_RGON");
         if (e && *e == '0') return;
     }
+    if (isaac_fs_peek(RGON_DIR "disable.it", NULL)) return;
     uint32_t n = 0;
     const uint8_t *src = isaac_fs_peek(RGON_DIR "rgon.lua", &n);
     if (!src) return;                     /* the layer's mod is not installed, or is off */

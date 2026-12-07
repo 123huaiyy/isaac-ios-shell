@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+from patch_lifted_v19720 import patch_sprite_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / "upstream" / "the-browsing-of-isaac"
 LIFT_SCRIPTS = UPSTREAM / "scripts" / "recomp" / "lift"
@@ -201,6 +203,7 @@ def main():
     if "--skip-lift" not in sys.argv:
         run_parallel_lift(starts_path, jobs)
     run_post_lift(cont_path, text_hi)
+    patch_sprite_paths(GU_DIR)
     stats_file = GU_DIR / "stats.json"
     if stats_file.exists():
         st = json.loads(stats_file.read_text(encoding="utf-8"))

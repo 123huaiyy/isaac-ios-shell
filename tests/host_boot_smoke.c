@@ -48,10 +48,33 @@ extern uint32_t isaac_guard_check(void);
 extern void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir);
 extern void isaac_native_set_max_frames(int n);
 extern int  isaac_native_get_frame_count(void);
+extern void isaac_native_note_frame(void);
+extern void isaac_native_set_key(int vk, int down);
+extern void isaac_native_exit(int status);
 extern int  isaac_run_boot(int verbose);
 extern int  isaac_run_main(void);
 extern void isaac_coop_set_nickname(const char *name);
 extern int  isaac_coop_get_status(char *buf, int cap);
+
+static int smoke_frame_limit;
+static int smoke_enter_menus;
+
+void isaac_present_js(const uint8_t *pixels, int width, int height) {
+    (void)pixels; (void)width; (void)height;
+    isaac_native_note_frame();
+    const int frame = isaac_native_get_frame_count();
+    if (smoke_frame_limit > 0 && frame >= smoke_frame_limit) {
+        fprintf(stderr, "[smoke] reached %d frames\n", frame);
+        isaac_native_exit(0);
+    }
+    if (smoke_enter_menus) {
+        if (frame % 75 == 1) isaac_native_set_key(0x0d, 1);
+        else if (frame % 75 == 12) isaac_native_set_key(0x0d, 0);
+#ifdef _WIN32
+        Sleep(16);
+#endif
+    }
+}
 
 int main(int argc, char **argv) {
 #ifdef _WIN32
@@ -61,6 +84,8 @@ int main(int argc, char **argv) {
     const char *game_dir = argc > 2 ? argv[2] : "E:\\移植3\\The Binding of Isaac Rebirth\\The-Binding-Of-Isaac-Rebirth\\The Binding of Isaac Rebirth";
     const char *docs_dir = argc > 3 ? argv[3] : "E:\\IsaacIOS\\work\\v19720\\test_docs";
     int max_frames = argc > 4 ? atoi(argv[4]) : 5;
+    smoke_frame_limit = max_frames;
+    smoke_enter_menus = getenv("ISAAC_SMOKE_ENTER_MENUS") != NULL;
 
     fprintf(stderr, "=== Isaac-iOS Native 64-bit Live Boot Verifier (v1.9.7.20.J514) ===\n");
     fprintf(stderr, "segs     : %s\n", segs);

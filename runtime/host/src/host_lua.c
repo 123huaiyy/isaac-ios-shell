@@ -38,6 +38,7 @@
  */
 
 #include "isaac_host.h"
+#include "isaac_mod_path.h"
 #include "shim_decls.h"
 
 #include <stdio.h>
@@ -3862,7 +3863,7 @@ static int is_game_main_lua(const char *s) {
     if (!s) return 0;
     size_t n = strlen(s);
     if (n < 8u || strcasecmp(s + n - 8u, "main.lua") != 0) return 0;
-    if (strstr(s, "mods/") || strstr(s, "mods\\")) return 0;
+    if (isaac_mod_folder(s, NULL)) return 0;
     return 1;
 }
 LUA_SHIM(luaL_loadfilex) {
@@ -3871,10 +3872,12 @@ LUA_SHIM(luaL_loadfilex) {
      * before the first of them that is a mod's. */
     lua_State *L = L_ARG(0);
     const char *fn = S_ARG(1);
-    if (fn && strstr(fn, "mods/")) isaac_lua_install_main_natives(L);
+    const int is_mod = isaac_mod_folder(fn, NULL) != NULL;
+    if (is_mod) isaac_lua_install_main_natives(L);
     isaac_rgon_before_chunk(L, fn);
     char real[512];
     int r = luaL_loadfilex(L, lua_file_any_case(fn, real, sizeof real), S_ARG(2));
+    if (r != 0 && is_mod) isaac_log("[isaac][lua] mod load failed (%s): %s", fn, lua_tostring(L, -1));
     if (r == 0 && is_game_main_lua(fn)) g_main_lua_pending = L;
     cpu->EAX = (uint32_t)r;
 }
@@ -3883,11 +3886,13 @@ LUA_SHIM(luaL_loadbufferx) {
      * on, runs once per state before the first mod's own chunk is loaded */
     lua_State *L = L_ARG(0);
     const char *name = S_ARG(3);
-    if (name && strstr(name, "mods/")) isaac_lua_install_main_natives(L);
+    const int is_mod = isaac_mod_folder(name, NULL) != NULL;
+    if (is_mod) isaac_lua_install_main_natives(L);
     isaac_rgon_before_chunk(L, name);
     int r = luaL_loadbufferx(L, S_ARG(1),
                              (size_t)isaac_arg(cpu, 2),
                              name, S_ARG(4));
+    if (r != 0 && is_mod) isaac_log("[isaac][lua] mod load failed (%s): %s", name, lua_tostring(L, -1));
     if (r == 0 && is_game_main_lua(name)) g_main_lua_pending = L;
     cpu->EAX = (uint32_t)r;
 }

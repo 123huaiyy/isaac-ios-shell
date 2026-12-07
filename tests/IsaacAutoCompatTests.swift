@@ -134,12 +134,19 @@ struct IsaacAutoCompatTestRunner {
         // Verify Pass 7 (MCM shortcut auto-detected)
         assertTrue(report1.activeShortcuts.contains(where: { $0.label.contains("MCM") || $0.keyCode == 0x4C }), "MCM shortcut not detected")
 
-        // --- Test 4: Crash Sentinel auto-quarantine (simulate crash without calling markBootHealthy!) ---
+        // An interrupted launch alone must not change a user's mod selection.
+        let interrupted = engine.prepareModsForBoot(documentsURL: tmp, writeBootSentinel: true, recoverPreviousCrash: true)
+        assertTrue(interrupted.lastCrashCulprit == nil, "Missing crash evidence must not quarantine a mod")
+        assertTrue(interrupted.mods.first(where: { $0.folderName == "BrokenPCMod" })?.enabled == true,
+                   "Interrupted launch disabled a healthy mod")
+
+        // --- Test 4: Crash Sentinel auto-quarantine with a new crash and Lua error ---
         let logURL = engine.logsDirURL(documentsURL: tmp).appendingPathComponent("log.txt")
         try "[INFO] Loading mod...\n[ERR] mods/BrokenPCMod/main.lua:42: attempt to index a nil value\n"
             .write(to: logURL, atomically: true, encoding: .utf8)
+        try "SIGNAL 6\n".write(to: logURL.deletingLastPathComponent().appendingPathComponent("last_crash.txt"), atomically: true, encoding: .utf8)
 
-        let report2 = engine.prepareModsForBoot(documentsURL: tmp, writeBootSentinel: true)
+        let report2 = engine.prepareModsForBoot(documentsURL: tmp, writeBootSentinel: true, recoverPreviousCrash: true)
         assertTrue(report2.lastCrashCulprit == "BrokenPCMod", "Crash sentinel did not blame BrokenPCMod (got \(String(describing: report2.lastCrashCulprit)))")
         let brokenAfterCrash = report2.mods.first { $0.folderName == "BrokenPCMod" }
         assertTrue(brokenAfterCrash?.status == .crashQuarantined && brokenAfterCrash?.enabled == false, "BrokenPCMod was not auto-quarantined after crash")

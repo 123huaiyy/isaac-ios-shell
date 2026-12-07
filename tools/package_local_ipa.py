@@ -11,20 +11,18 @@ directly onto a verbatim copy of the verified macOS `xcodebuild` Shell IPA:
 """
 from __future__ import annotations
 
+import argparse
 import shutil
 import sys
 import time
 import zipfile
 from pathlib import Path
 
-ROOT = Path("E:/IsaacIOS")
+ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = Path("E:/IsaacGame")
 SHELL_IPA = ROOT / "out" / "ci" / "Isaac-iOS-Shell-unsigned.ipa"
 LIFTED_DYLIB = ROOT / "work" / "v19720" / "ios_out" / "libisaac_lifted.dylib"
 SEGS_BIN = ROOT / "work" / "v19720" / "host" / "isaac.segs.bin"
-DIST_DIR = ROOT / "dist"
-ENGINE_TEST_IPA = DIST_DIR / "Isaac-Engine-Test-v6.ipa"
-FINAL_IPA = DIST_DIR / "Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa"
 
 STORE_EXTS = {".a", ".png", ".ogg", ".ogv", ".jpg", ".jpeg", ".zip", ".mp4", ".wav"}
 
@@ -58,26 +56,33 @@ def should_skip_resource(rel_p: Path, is_dir: bool) -> bool:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game-dir", type=Path, default=GAME_DIR)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    engine_test_ipa = args.output_dir / "Isaac-Engine-Test-v6.ipa"
+    final_ipa = args.output_dir / "Isaac-RepentancePlus-1.9.7.20-iOS-unsigned.ipa"
+    res_root = args.game_dir / "resources"
     t0 = time.time()
-    for req in (SHELL_IPA, LIFTED_DYLIB, SEGS_BIN, GAME_DIR / "resources"):
+    for req in (SHELL_IPA, LIFTED_DYLIB, SEGS_BIN, res_root):
         if not req.exists():
             print(f"[ERROR] Missing required input: {req}", file=sys.stderr)
             return 1
 
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Build Engine-only IPA (~22 MiB) by verbatim-copying the working macOS Shell IPA & appending lifted dylib + segs
-    print(f"[ipa] 1/3 Building Engine Test IPA -> {ENGINE_TEST_IPA.name} (verbatim Shell + lifted dylib + segs)...")
-    shutil.copy2(SHELL_IPA, ENGINE_TEST_IPA)
-    with zipfile.ZipFile(ENGINE_TEST_IPA, "a", allowZip64=True) as zf:
+    print(f"[ipa] 1/3 Building Engine Test IPA -> {engine_test_ipa.name} (verbatim Shell + lifted dylib + segs)...")
+    shutil.copy2(SHELL_IPA, engine_test_ipa)
+    with zipfile.ZipFile(engine_test_ipa, "a", allowZip64=True) as zf:
         existing = set(zf.namelist())
         assert "Payload/Isaac.app/Isaac" in existing
         assert "Payload/Isaac.app/Frameworks/libisaac_host.dylib" in existing
         append_file(zf, LIFTED_DYLIB, "Payload/Isaac.app/Frameworks/libisaac_lifted.dylib", 0o100755, zipfile.ZIP_DEFLATED)
         append_file(zf, SEGS_BIN, "Payload/Isaac.app/isaac.segs.bin", 0o100644, zipfile.ZIP_DEFLATED)
 
-    eng_mb = ENGINE_TEST_IPA.stat().st_size / (1024.0 * 1024.0)
-    print(f"[OK]  Built {ENGINE_TEST_IPA.name} ({eng_mb:.2f} MiB) in {time.time() - t0:.1f}s!")
+    eng_mb = engine_test_ipa.stat().st_size / (1024.0 * 1024.0)
+    print(f"[OK]  Built {engine_test_ipa.name} ({eng_mb:.2f} MiB) in {time.time() - t0:.1f}s!")
 
     # 2. Build Full IPA (~1.50 GiB) by copying Engine Test IPA & appending clean GameData/resources/
     #    CRITICAL Apple iOS CFBundle rule: NEVER create a top-level Payload/Isaac.app/resources/
@@ -85,12 +90,11 @@ def main() -> int:
     #    "Resources" case-insensitively and misclassifies the flat iOS .app as a legacy wrapped
     #    bundle, causing instant crash before main()! Placing assets in GameData/resources/ keeps
     #    the .app root 100% Apple-compliant while preserving the exact PC resources/ subtree.
-    print(f"[ipa] 2/3 Appending Repentance+ v1.9.7.20 GameData/resources/ -> {FINAL_IPA.name}...")
-    shutil.copy2(ENGINE_TEST_IPA, FINAL_IPA)
-    res_root = GAME_DIR / "resources"
+    print(f"[ipa] 2/3 Appending Repentance+ v1.9.7.20 GameData/resources/ -> {final_ipa.name}...")
+    shutil.copy2(engine_test_ipa, final_ipa)
     added_files = 0
     added_bytes = 0
-    with zipfile.ZipFile(FINAL_IPA, "a", allowZip64=True) as zf:
+    with zipfile.ZipFile(final_ipa, "a", allowZip64=True) as zf:
         append_dir_entry(zf, "Payload/Isaac.app/GameData/", res_root.stat().st_mtime)
         append_dir_entry(zf, "Payload/Isaac.app/GameData/resources/", res_root.stat().st_mtime)
         dirs = [p for p in sorted(res_root.rglob("*")) if p.is_dir() and not should_skip_resource(p.relative_to(res_root), True)]
@@ -116,7 +120,7 @@ def main() -> int:
             added_bytes += append_file(zf, p, arcname, 0o100644, comp)
             added_files += 1
 
-    ipa_mb = FINAL_IPA.stat().st_size / (1024.0 * 1024.0)
+    ipa_mb = final_ipa.stat().st_size / (1024.0 * 1024.0)
     print(f"[ipa] 3/3 Verifying final IPA ({ipa_mb:.2f} MiB, +{added_files} resource files, {added_bytes/1048576:.1f} MiB) in {time.time() - t0:.1f}s...")
 
     required = [
@@ -131,7 +135,7 @@ def main() -> int:
         "Payload/Isaac.app/rgon_mod/rgon.lua",
         "Payload/Isaac.app/GameData/resources/packed/repentance.a",
     ]
-    with zipfile.ZipFile(FINAL_IPA, "r") as zchk:
+    with zipfile.ZipFile(final_ipa, "r") as zchk:
         names = set(zchk.namelist())
         for n in names:
             parts = n.split("/")
@@ -146,7 +150,7 @@ def main() -> int:
             info = zchk.getinfo(r)
             mode = (info.external_attr >> 16) & 0o7777
             print(f"  [OK] {r:56s} {info.file_size/1048576:7.2f} MiB  mode={oct(mode)}")
-    print(f"[SUCCESS] Packaged {ENGINE_TEST_IPA.name} + {FINAL_IPA.name}!")
+    print(f"[SUCCESS] Packaged {engine_test_ipa.name} + {final_ipa.name}!")
     return 0
 
 

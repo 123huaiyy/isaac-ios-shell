@@ -11,6 +11,7 @@
 #import <UIKit/UIKit.h>
 #import <GameController/GameController.h>
 #import <CoreHaptics/CoreHaptics.h>
+#include <atomic>
 #import <dlfcn.h>
 #import <execinfo.h>
 #import <fcntl.h>
@@ -67,7 +68,7 @@ static void *g_host_handle = NULL;
 static void *g_lifted_handle = NULL;
 static void *g_pending_gl_layer = NULL;
 static int   g_pending_target_fps = 60;
-static volatile bool g_engine_running = false;
+static std::atomic<bool> g_engine_running{false};
 static pthread_t g_engine_thread;
 static bool g_controller_monitor_started = false;
 static bool g_logging_inited = false;
@@ -125,15 +126,18 @@ static void isaac_objc_exception_handler(NSException *ex) {
 }
 
 /* Physical GCController polling -> XInput slots 0..3 */
-static void poll_physical_controllers(void) {
-    if (!g_host.set_pad) return;
+static int g_physical_slots; /* Main thread. */
+
+static bool poll_physical_controllers(void) {
+    if (!g_host.set_pad) return false;
     NSArray<GCController *> *ctrls = [GCController controllers];
-    if (ctrls.count == 0) return;
     int slot = 0;
     for (GCController *c in ctrls) {
         if (slot >= 4) break;
         GCExtendedGamepad *gp = c.extendedGamepad;
         if (!gp) continue;
+        if (slot == 0 && g_physical_slots == 0)
+            g_host.set_pad(0, 0, 0, 0, 0, 0, 0, 0, 0);
         uint16_t btns = 0;
         if (gp.dpad.up.pressed)             btns |= 0x0001;
         if (gp.dpad.down.pressed)           btns |= 0x0002;
@@ -158,6 +162,10 @@ static void poll_physical_controllers(void) {
         g_host.set_pad(slot, 1, btns, lt, rt, lx, ly, rx, ry);
         ++slot;
     }
+    for (int removed = slot; removed < g_physical_slots; ++removed)
+        g_host.set_pad(removed, 0, 0, 0, 0, 0, 0, 0, 0);
+    g_physical_slots = slot;
+    return slot > 0;
 }
 
 static void ios_rumble_callback(int slot, uint16_t left, uint16_t right) {
@@ -254,7 +262,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v7 Landscape+GLES+MultiTouch) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v8 Stability) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -466,10 +474,7 @@ void isaac_bridge_tap_key(int vk, int hold_ms) {
 void isaac_bridge_set_touch_pad(uint16_t buttons, uint8_t lt, uint8_t rt,
                                 int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
     if (!g_host.set_pad) return;
-    if ([GCController controllers].count > 0) {
-        poll_physical_controllers();
-        return;
-    }
+    if (poll_physical_controllers()) return;
     g_host.set_pad(0, 1, buttons, lt, rt, lx, ly, rx, ry);
 }
 
@@ -477,15 +482,18 @@ void isaac_bridge_start_controller_monitor(void) {
     if (g_controller_monitor_started) return;
     g_controller_monitor_started = true;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(NSTimer * _Nonnull t) {
+        NSTimer *timer = [NSTimer timerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(NSTimer * _Nonnull t) {
             (void)t;
-            if ([GCController controllers].count > 0) poll_physical_controllers();
+            poll_physical_controllers();
         }];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
     });
 }
 
 bool isaac_bridge_has_physical_controller(void) {
-    return [GCController controllers].count > 0;
+    for (GCController *controller in [GCController controllers])
+        if (controller.extendedGamepad) return true;
+    return false;
 }
 
 void isaac_bridge_coop_configure(const char *nickname, const char *relay_host, uint16_t relay_port, const char *room_code) {

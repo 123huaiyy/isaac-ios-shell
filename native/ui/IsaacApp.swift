@@ -153,6 +153,11 @@ final class IsaacAppViewModel: ObservableObject {
         let docsIsaac = IsaacAutoCompatEngine.shared.isaacRootURL(documentsURL: documentsURL)
         try? FileManager.default.createDirectory(at: docsIsaac, withIntermediateDirectories: true)
 
+        syncBundledRepentogonIfNeeded()
+        compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL,
+                                                                          writeBootSentinel: false,
+                                                                          recoverPreviousCrash: true)
+
         // Read previous crash report BEFORE redirecting stderr for this run
         let prevCrash = readBridgeString { buf, cap in
             isaac_bridge_read_last_crash(buf, cap)
@@ -166,10 +171,6 @@ final class IsaacAppViewModel: ObservableObject {
         } else {
             lastCrashLog = prevCrash
         }
-
-        // Seed bundled REPENTOGON scripts & inspect payload files
-        syncBundledRepentogonIfNeeded()
-        compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: false)
 
         let bundleURL = Bundle.main.bundleURL
         let bundledGameData = bundleURL.appendingPathComponent("GameData", isDirectory: true)

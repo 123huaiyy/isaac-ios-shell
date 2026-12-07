@@ -8,15 +8,18 @@
  *   5. High-precision monotonic clock, frame pacing, and clean host/lifted module binding.
  */
 #include "isaac_host.h"
+#include "isaac_mod_path.h"
 #include "isaac_v19720_addrs.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #if defined(_WIN32)
@@ -209,15 +212,42 @@ static uint32_t g_vmap_n = 0, g_vmap_cap = 0;
 static char g_docs_root[1024];
 static char g_bundle_root[1024];
 
+static int normalize_game_path(const char *path, char *out, size_t cap) {
+    const size_t root_length = sizeof("c:/isaac/") - 1;
+    while (isaac_path_separator(*path)) ++path;
+    size_t n = 0;
+    while (*path) {
+        if ((n == 0 || out[n - 1] == '/') && path[0] == '.' && isaac_path_separator(path[1])) {
+            path += 2;
+            continue;
+        }
+        char c = *path++;
+        if (isaac_path_separator(c)) {
+            if (!n || out[n - 1] == '/') continue;
+            c = '/';
+        }
+        if (n + 1 >= cap) return 0;
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    if (n >= root_length && !strncasecmp(out, "c:/isaac/", root_length))
+        memmove(out, out + root_length, n + 1 - root_length);
+    return 1;
+}
+
 static void vmap_add(const char *vpath, const char *hpath, uint32_t size) {
+    char norm[1024];
+    if (!normalize_game_path(vpath, norm, sizeof norm)) return;
+    char *vkey = strdup(norm), *host = strdup(hpath);
+    if (!vkey || !host) { free(vkey); free(host); return; }
     if (g_vmap_n == g_vmap_cap) {
         uint32_t ncap = g_vmap_cap ? g_vmap_cap * 2u : 1024u;
         native_vmap_t *nv = (native_vmap_t *)realloc(g_vmap, (size_t)ncap * sizeof(*nv));
-        if (!nv) return;
+        if (!nv) { free(vkey); free(host); return; }
         g_vmap = nv; g_vmap_cap = ncap;
     }
-    g_vmap[g_vmap_n].vpath = strdup(vpath);
-    g_vmap[g_vmap_n].hpath = strdup(hpath);
+    g_vmap[g_vmap_n].vpath = vkey;
+    g_vmap[g_vmap_n].hpath = host;
     g_vmap[g_vmap_n].size = size;
     ++g_vmap_n;
 }
@@ -225,17 +255,7 @@ static void vmap_add(const char *vpath, const char *hpath, uint32_t size) {
 static const char *vmap_find(const char *vpath) {
     if (!vpath) return NULL;
     char norm[1024];
-    size_t n = 0;
-    const char *p = vpath;
-    while (*p == '/' || *p == '\\') ++p;
-    if (p[0] == '.' && (p[1] == '/' || p[1] == '\\')) p += 2;
-    while (*p && n + 1 < sizeof(norm)) {
-        char c = *p++;
-        if (c == '\\') c = '/';
-        if (c == '/' && n > 0 && norm[n - 1] == '/') continue;
-        norm[n++] = c;
-    }
-    norm[n] = 0;
+    if (!normalize_game_path(vpath, norm, sizeof norm)) return NULL;
     /* Exact / case-insensitive lookup (reverse order so newer mods/docs override bundle) */
     for (int i = (int)g_vmap_n - 1; i >= 0; --i) {
         const char *a = g_vmap[i].vpath, *b = norm;
@@ -258,15 +278,7 @@ const char *isaac_native_resolve_host_path(const char *path, char *out, size_t c
     if (f) { fclose(f); return path; }
     /* 3. Try relative to docs_root then bundle_root */
     char norm[1024];
-    size_t n = 0;
-    const char *p = path;
-    while (*p == '/' || *p == '\\') ++p;
-    if (p[0] == '.' && (p[1] == '/' || p[1] == '\\')) p += 2;
-    while (*p && n + 1 < sizeof(norm)) {
-        char c = *p++;
-        norm[n++] = (c == '\\') ? '/' : c;
-    }
-    norm[n] = 0;
+    if (!normalize_game_path(path, norm, sizeof norm)) return path;
     if (g_docs_root[0]) {
         snprintf(out, cap, "%s/%s", g_docs_root, norm);
         f = fopen(out, "rb");
@@ -327,6 +339,16 @@ static void mkdirs_for_file(const char *fullpath) {
 
 static void build_persist_path(const char *key, const char *src, char *out, size_t cap) {
     const char *rel = (src && src[0]) ? src : key;
+    const char *known = vmap_find(rel);
+    if (known && g_docs_root[0]) {
+        size_t i = 0;
+        while (g_docs_root[i] && known[i] && (known[i] == g_docs_root[i] ||
+               (isaac_path_separator(known[i]) && isaac_path_separator(g_docs_root[i])))) ++i;
+        if (!g_docs_root[i] && isaac_path_separator(known[i])) {
+            snprintf(out, cap, "%s", known);
+            return;
+        }
+    }
     while (*rel == '/' || *rel == '\\') ++rel;
     /* Strip virtual C: drive prefix if present */
     if ((rel[0] == 'c' || rel[0] == 'C') && rel[1] == ':') {
@@ -346,7 +368,9 @@ static int native_disk_persist(const char *key, const char *src, const uint8_t *
     size_t w = len ? fwrite(data, 1, len, f) : 0;
     fclose(f);
     if (w == len) {
-        vmap_add((src && src[0]) ? src : key, full, len);
+        const char *rel = (src && src[0]) ? src : key;
+        const char *previous = vmap_find(rel);
+        if (!previous || strcmp(previous, full) != 0) vmap_add(rel, full, len);
         return 1;
     }
     return 0;
@@ -428,6 +452,12 @@ void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir) 
     }
     if (docs_dir && docs_dir[0]) {
         char sub[1024];
+        /* Older builds wrote virtual C:/Isaac/Documents beneath isaac/.
+         * Both layouts can already exist, so a direct copy takes precedence. */
+        snprintf(sub, sizeof(sub), "%s/isaac/documents", docs_dir);
+        seed_tree_recursive(sub, "documents");
+        snprintf(sub, sizeof(sub), "%s/documents", docs_dir);
+        seed_tree_recursive(sub, "documents");
         snprintf(sub, sizeof(sub), "%s/mods", docs_dir);
         seed_tree_recursive(sub, "mods");
         snprintf(sub, sizeof(sub), "%s/data", docs_dir);
@@ -514,11 +544,11 @@ static pthread_mutex_t g_input_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 static void (*g_rumble_cb)(int slot, uint16_t left, uint16_t right) = NULL;
 static int g_max_frames = 0; /* >0 for headless smoke test frame limit */
-static int g_frame_count = 0;
+static atomic_int g_frame_count;
 
 void isaac_native_set_max_frames(int n) { g_max_frames = n; }
-int  isaac_native_get_frame_count(void) { return g_frame_count; }
-void isaac_native_note_frame(void) { ++g_frame_count; }
+int  isaac_native_get_frame_count(void) { return atomic_load_explicit(&g_frame_count, memory_order_relaxed); }
+void isaac_native_note_frame(void) { atomic_fetch_add_explicit(&g_frame_count, 1, memory_order_relaxed); }
 void isaac_native_set_rumble_cb(void (*cb)(int, uint16_t, uint16_t)) { g_rumble_cb = cb; }
 
 void isaac_native_set_key(int vk, int down) {
@@ -543,6 +573,15 @@ void isaac_native_set_pad(int slot, int connected, uint16_t buttons,
     if (slot < 0 || slot >= 4) return;
     double now = input_now_ms();
     INPUT_LOCK();
+    if (!connected) {
+        memset(g_pad_btn_hold[slot], 0, sizeof g_pad_btn_hold[slot]);
+        memset(g_pad_btn_hold_until[slot], 0, sizeof g_pad_btn_hold_until[slot]);
+        g_pad_lt_hold[slot] = g_pad_rt_hold[slot] = 0;
+        g_pad_lt_hold_until[slot] = g_pad_rt_hold_until[slot] = 0;
+        buttons = 0;
+        lt = rt = 0;
+        lx = ly = rx = ry = 0;
+    }
     uint16_t rising = (uint16_t)(buttons & ~g_pad_prev_btns[slot]);
     if (rising) {
         for (int b = 0; b < 16; ++b) {
@@ -606,8 +645,9 @@ extern void isaac_input_key(uint32_t vk, uint32_t scancode, int extended, int do
 void isaac_native_pump_keys(void) {
     static uint8_t prev[512];
     static int last_tick_frame = -1;
-    int tick = (g_frame_count != last_tick_frame);
-    if (tick) last_tick_frame = g_frame_count;
+    const int frame = isaac_native_get_frame_count();
+    int tick = (frame != last_tick_frame);
+    if (tick) last_tick_frame = frame;
     double now = input_now_ms();
 
     uint8_t cur[256];
@@ -645,8 +685,9 @@ int isaac_input_poll_js(int frame, int32_t *out) {
 int isaac_xinput_state_js(int slot, uint8_t *out) {
     if (slot < 0 || slot >= 4 || !out) return 0;
     static int last_pad_frame[4] = { -1, -1, -1, -1 };
-    int tick = (g_frame_count != last_pad_frame[slot]);
-    if (tick) last_pad_frame[slot] = g_frame_count;
+    const int frame = isaac_native_get_frame_count();
+    int tick = (frame != last_pad_frame[slot]);
+    if (tick) last_pad_frame[slot] = frame;
     double now = input_now_ms();
 
     isaac_pad_state_t st;
@@ -705,8 +746,8 @@ int  isaac_preload_sync_drip_js(int a, int b) { (void)a; (void)b; return 0; }
 /* Frame present / yield hooks (overridden weakly by ios_gl_eagl.mm on iOS) */
 __attribute__((weak)) void isaac_present_js(const uint8_t *px, int w, int h) {
     (void)px; (void)w; (void)h;
-    ++g_frame_count;
-    if (g_max_frames > 0 && g_frame_count >= g_max_frames) {
+    isaac_native_note_frame();
+    if (g_max_frames > 0 && isaac_native_get_frame_count() >= g_max_frames) {
         fprintf(stderr, "[isaac][native] reached max_frames=%d, stopping cleanly\n", g_max_frames);
         isaac_native_exit(0);
     }

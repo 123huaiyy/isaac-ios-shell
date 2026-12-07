@@ -16,7 +16,9 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("E:/IsaacIOS")
+from patch_lifted_v19720 import patch_sprite_paths
+
+ROOT = Path(__file__).resolve().parents[1]
 CLANG = Path("E:/llvm-mingw/llvm-mingw-20261117-ucrt-x86_64/bin/x86_64-w64-mingw32-clang.exe")
 WORK = ROOT / "work" / "v19720"
 OBJ_DIR = WORK / "win_obj"
@@ -79,7 +81,10 @@ def collect_defined_imps_from_objs(objs: list[Path]) -> set[str]:
     # Run in batches to avoid command-line length limits
     for i in range(0, len(objs), 20):
         batch = [str(o) for o in objs[i : i + 20]]
-        r = subprocess.run([str(nm), "--defined-only", "-g", *batch], capture_output=True, text=True)
+        r = subprocess.run(
+            [str(nm), "--defined-only", "-g", *batch],
+            capture_output=True, encoding="utf-8", errors="replace", check=True,
+        )
         for line in r.stdout.splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[2].startswith("imp_"):
@@ -92,7 +97,7 @@ def compile_one(src: Path, obj: Path, flags: list[str]) -> tuple[Path, int, str]
     if obj.exists() and obj.stat().st_mtime >= src.stat().st_mtime:
         return src, 0, ""
     cmd = [str(CLANG), "-c", *flags, str(src), "-o", str(obj)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     return src, r.returncode, r.stderr
 
 
@@ -162,6 +167,7 @@ def main():
         return
 
     # 3. Compile all 39 lifted TUs + dispatch_tbl.c in parallel!
+    patch_sprite_paths(GU_DIR)
     lift_files = sorted(GU_DIR.glob("lifted_*.c")) + [GU_DIR / "dispatch_tbl.c"]
     lift_flags = [
         "-O1", "-std=gnu11", "-w",
@@ -201,7 +207,7 @@ def main():
         "-o", exe_out.as_posix(),
     ]
     print(f"[link] Linking {exe_out}...", flush=True)
-    r = subprocess.run(link_cmd, capture_output=True, text=True)
+    r = subprocess.run(link_cmd, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         print("[LINK ERR]\n" + r.stderr[:4000])
         sys.exit(1)

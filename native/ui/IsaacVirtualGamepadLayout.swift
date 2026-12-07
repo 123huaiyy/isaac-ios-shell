@@ -70,6 +70,7 @@ public final class IsaacGamepadLayoutStore: ObservableObject {
     @Published public var globalOpacity: Double = 0.72
     @Published public var overlayVisible: Bool = true
     @Published public var autoHideWithController: Bool = true
+    @Published public var autoHideSettings: Bool = false
     @Published public var fourWayTearSnap: Bool = true
 
     private let defaultsKey = "isaac.ios.gamepad.layout.v1"
@@ -84,17 +85,24 @@ public final class IsaacGamepadLayoutStore: ObservableObject {
         return IsaacControlSlotConfig(x: Double(p.x), y: Double(p.y), scale: Double(id.defaultScale), opacity: 1.0, hidden: false)
     }
 
-    public func updatePosition(_ id: IsaacControlID, normalized: CGPoint) {
+    public func updatePosition(_ id: IsaacControlID, normalized: CGPoint, persist: Bool = true) {
         var c = config(for: id)
         c.x = min(0.96, max(0.04, Double(normalized.x)))
         c.y = min(0.94, max(0.08, Double(normalized.y)))
         slots[id] = c
-        save()
+        if persist { save() }
     }
 
     public func updateScale(_ id: IsaacControlID, scale: Double) {
         var c = config(for: id)
         c.scale = min(1.55, max(0.65, scale))
+        slots[id] = c
+        save()
+    }
+
+    public func updateOpacity(_ id: IsaacControlID, opacity: Double) {
+        var c = config(for: id)
+        c.opacity = min(1.0, max(0.10, opacity))
         slots[id] = c
         save()
     }
@@ -111,7 +119,9 @@ public final class IsaacGamepadLayoutStore: ObservableObject {
         for (k, v) in slots { raw[k.rawValue] = v }
         let payload: [String: Any] = [
             "globalOpacity": globalOpacity,
+            "overlayVisible": overlayVisible,
             "autoHideWithController": autoHideWithController,
+            "autoHideSettings": autoHideSettings,
             "fourWayTearSnap": fourWayTearSnap,
             "slots": (try? JSONEncoder().encode(raw).base64EncodedString()) ?? "",
         ]
@@ -121,7 +131,9 @@ public final class IsaacGamepadLayoutStore: ObservableObject {
     private func load() {
         guard let payload = UserDefaults.standard.dictionary(forKey: defaultsKey) else { return }
         if let op = payload["globalOpacity"] as? Double { globalOpacity = op }
+        if let visible = payload["overlayVisible"] as? Bool { overlayVisible = visible }
         if let ah = payload["autoHideWithController"] as? Bool { autoHideWithController = ah }
+        if let autohide = payload["autoHideSettings"] as? Bool { autoHideSettings = autohide }
         if let snap = payload["fourWayTearSnap"] as? Bool { fourWayTearSnap = snap }
         if let b64 = payload["slots"] as? String,
            let data = Data(base64Encoded: b64),

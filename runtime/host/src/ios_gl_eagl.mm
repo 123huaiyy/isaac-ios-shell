@@ -23,6 +23,9 @@
 #import <OpenGLES/ES3/gl.h>
 #import <OpenGLES/ES3/glext.h>
 #import <dispatch/dispatch.h>
+#include <atomic>
+#include <pthread.h>
+#include "isaac_frame_metrics.h"
 
 extern "C" {
 
@@ -35,29 +38,71 @@ static GLint  g_backing_w = 1280;
 static GLint  g_backing_h = 720;
 static GLint  g_notified_w = 0;
 static GLint  g_notified_h = 0;
-static int    g_target_fps = 60;
-static dispatch_semaphore_t g_vsync_sem = nil;
+static int    g_target_fps = 60; /* Main thread. */
 static CADisplayLink *g_display_link = nil;
-static volatile int g_surface_dirty = 0;
-static volatile int g_has_drawable_backing = 0;
+static std::atomic<bool> g_surface_dirty{false};
+static std::atomic<bool> g_layer_attached{false};
+static bool g_has_drawable_backing = false; /* Engine thread. */
+static pthread_mutex_t g_vsync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_vsync_changed = PTHREAD_COND_INITIALIZER;
+static uint64_t g_vsync_tick;
+static bool g_is_foreground = true;
+static IsaacFrameWindow g_frame_window;
 
 extern int  isaac_input_resize(int w, int h);
 extern void isaac_gl_invalidate_viewport(void);
 
 @interface IsaacVSyncProxy : NSObject
 - (void)onTick:(CADisplayLink *)link;
+- (void)onForegroundChanged:(NSNotification *)notification;
 @end
 
 @implementation IsaacVSyncProxy
 - (void)onTick:(CADisplayLink *)link {
     (void)link;
-    if (g_vsync_sem) {
-        dispatch_semaphore_signal(g_vsync_sem);
-    }
+    pthread_mutex_lock(&g_vsync_lock);
+    ++g_vsync_tick;
+    pthread_cond_signal(&g_vsync_changed);
+    pthread_mutex_unlock(&g_vsync_lock);
+}
+- (void)onForegroundChanged:(NSNotification *)notification {
+    pthread_mutex_lock(&g_vsync_lock);
+    g_is_foreground = [notification.name isEqualToString:UIApplicationWillEnterForegroundNotification];
+    if (g_is_foreground) g_surface_dirty.store(true);
+    pthread_cond_signal(&g_vsync_changed);
+    pthread_mutex_unlock(&g_vsync_lock);
 }
 @end
 
 static IsaacVSyncProxy *g_vsync_proxy = nil;
+
+static int ios_wait_for_next_tick(void) {
+    pthread_mutex_lock(&g_vsync_lock);
+    int resumed = 0;
+    while (!g_is_foreground) {
+        resumed = 1;
+        pthread_cond_wait(&g_vsync_changed, &g_vsync_lock);
+    }
+    const uint64_t tick = g_vsync_tick;
+    const double deadline = CACurrentMediaTime() + 0.020;
+    while (g_vsync_tick == tick && g_is_foreground) {
+        const double left = deadline - CACurrentMediaTime();
+        if (left <= 0.0) break;
+        const struct timespec timeout = {0, (long)(left * NSEC_PER_SEC)};
+        if (pthread_cond_timedwait_relative_np(&g_vsync_changed, &g_vsync_lock, &timeout) != 0) break;
+    }
+    while (!g_is_foreground) {
+        resumed = 1;
+        pthread_cond_wait(&g_vsync_changed, &g_vsync_lock);
+    }
+    const int missed_tick = (g_vsync_tick == tick);
+    pthread_mutex_unlock(&g_vsync_lock);
+    if (resumed) {
+        g_frame_window = {};
+        return -1;
+    }
+    return missed_tick;
+}
 
 GLuint isaac_ios_default_fbo(void) { return g_default_fbo; }
 int    isaac_ios_backing_width(void) { return (int)g_backing_w; }
@@ -71,8 +116,9 @@ static void ios_gl_rebuild_storage(void) {
     if (!g_eagl_ctx) return;
     [EAGLContext setCurrentContext:g_eagl_ctx];
 
-    GLint prev_fbo = 0, prev_rb = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_rb = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
     glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
 
     if (!g_default_fbo) glGenFramebuffers(1, &g_default_fbo);
@@ -83,19 +129,22 @@ static void ios_gl_rebuild_storage(void) {
     glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
 
     __block BOOL attached = NO;
-    CAEAGLLayer *layer = g_eagl_layer;
-    if (layer) {
+    if (g_layer_attached.load()) {
         void (^attachBlock)(void) = ^{
+            CAEAGLLayer *layer = g_eagl_layer;
             CGRect b = layer.bounds;
             if (b.size.width >= 1.0 && b.size.height >= 1.0) {
+                EAGLContext *previous = [EAGLContext currentContext];
                 [EAGLContext setCurrentContext:g_eagl_ctx];
                 glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
                 attached = [g_eagl_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+                [EAGLContext setCurrentContext:previous];
             }
         };
         if ([NSThread isMainThread]) {
             attachBlock();
         } else {
+            [EAGLContext setCurrentContext:nil];
             dispatch_sync(dispatch_get_main_queue(), attachBlock);
             [EAGLContext setCurrentContext:g_eagl_ctx];
             glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
@@ -140,13 +189,9 @@ static void ios_gl_rebuild_storage(void) {
         }
     }
 
-    if (prev_fbo != 0 && (GLuint)prev_fbo != g_default_fbo) {
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-    }
-    if (prev_rb != 0) {
-        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
-    }
-    g_surface_dirty = g_has_drawable_backing ? 0 : 1;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prev_draw_fbo ? (GLuint)prev_draw_fbo : g_default_fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, prev_read_fbo ? (GLuint)prev_read_fbo : g_default_fbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
 }
 
 void isaac_ios_attach_layer(void *caeagl_layer_ptr) {
@@ -157,15 +202,17 @@ void isaac_ios_attach_layer(void *caeagl_layer_ptr) {
         kEAGLDrawablePropertyRetainedBacking: @NO,
         kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8
     };
-    g_surface_dirty = 1;
-
-    if (!g_vsync_sem) {
-        g_vsync_sem = dispatch_semaphore_create(0);
-    }
+    g_layer_attached.store(layer != nil);
+    g_surface_dirty.store(true);
     if (!g_display_link) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (g_display_link) return;
             g_vsync_proxy = [IsaacVSyncProxy new];
+            NSNotificationCenter *notifications = [NSNotificationCenter defaultCenter];
+            [notifications addObserver:g_vsync_proxy selector:@selector(onForegroundChanged:)
+                                  name:UIApplicationDidEnterBackgroundNotification object:nil];
+            [notifications addObserver:g_vsync_proxy selector:@selector(onForegroundChanged:)
+                                  name:UIApplicationWillEnterForegroundNotification object:nil];
             g_display_link = [CADisplayLink displayLinkWithTarget:g_vsync_proxy selector:@selector(onTick:)];
             if (@available(iOS 15.0, *)) {
                 float fps = (float)g_target_fps;
@@ -179,12 +226,12 @@ void isaac_ios_attach_layer(void *caeagl_layer_ptr) {
 }
 
 void isaac_ios_mark_surface_dirty(void) {
-    g_surface_dirty = 1;
+    g_surface_dirty.store(true);
 }
 
 void isaac_ios_set_target_fps(int fps) {
-    g_target_fps = (fps >= 120) ? 120 : 60;
     dispatch_async(dispatch_get_main_queue(), ^{
+        g_target_fps = (fps >= 120 && UIScreen.mainScreen.maximumFramesPerSecond >= 120) ? 120 : 60;
         if (!g_display_link) return;
         if (@available(iOS 15.0, *)) {
             float f = (float)g_target_fps;
@@ -198,16 +245,14 @@ void isaac_ios_set_target_fps(int fps) {
 int isaac_native_gl_create_context(void) {
     if (!g_eagl_ctx) {
         g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
-        if (!g_eagl_ctx) {
-            g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
-        }
     }
     if (!g_eagl_ctx) {
         fprintf(stderr, "[isaac][gl] FATAL: failed to create EAGLContext\n");
         return 0;
     }
     [EAGLContext setCurrentContext:g_eagl_ctx];
-    if (!g_default_fbo || g_surface_dirty) {
+    const bool dirty = g_surface_dirty.exchange(false);
+    if (!g_default_fbo || dirty) {
         ios_gl_rebuild_storage();
     }
     return 1;
@@ -217,7 +262,7 @@ int isaac_native_gl_make_current(int ctx) {
     (void)ctx;
     if (!g_eagl_ctx) return 0;
     BOOL ok = [EAGLContext setCurrentContext:g_eagl_ctx];
-    if (ok && g_surface_dirty && g_eagl_layer) {
+    if (ok && g_layer_attached.load() && g_surface_dirty.exchange(false)) {
         ios_gl_rebuild_storage();
     }
     return ok ? 1 : 0;
@@ -229,9 +274,12 @@ extern void isaac_native_note_frame(void);
 extern void isaac_web_present(void);
 void isaac_ios_present_frame(void) {
     isaac_native_note_frame();
-    if (!g_eagl_ctx || !g_color_rb) return;
+    if (!g_eagl_ctx || !g_color_rb) {
+        ios_wait_for_next_tick();
+        return;
+    }
     [EAGLContext setCurrentContext:g_eagl_ctx];
-    if (g_surface_dirty && g_eagl_layer) {
+    if (g_layer_attached.load() && g_surface_dirty.exchange(false)) {
         ios_gl_rebuild_storage();
     } else if (g_has_drawable_backing && (g_backing_w != g_notified_w || g_backing_h != g_notified_h)) {
         if (isaac_input_resize((int)g_backing_w, (int)g_backing_h)) {
@@ -240,19 +288,24 @@ void isaac_ios_present_frame(void) {
         }
     }
     isaac_web_present();
+    BOOL presented = NO;
     if (g_has_drawable_backing) {
         GLint prev_rb = 0;
         glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
         glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
-        [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
+        presented = [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
         if ((GLuint)prev_rb != g_color_rb) {
             glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
         }
     }
 
-    /* Wait for next VSync tick (bounded at 20 ms so engine never stalls in background) */
-    if (g_vsync_sem) {
-        dispatch_semaphore_wait(g_vsync_sem, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC));
+    const double present_ms = CACurrentMediaTime() * 1000.0;
+    const int missed_tick = ios_wait_for_next_tick();
+    IsaacFrameReport report;
+    if (missed_tick >= 0 && isaac_frame_sample(&g_frame_window, present_ms, presented, missed_tick, &report)) {
+        fprintf(stderr, "[isaac][fps] %.1f fps p95=%.2f ms p99=%.2f ms max=%.2f ms failed=%u tick_timeouts=%u\n",
+                report.fps, report.p95_ms, report.p99_ms, report.max_ms,
+                report.failed_presents, report.missed_ticks);
     }
 }
 

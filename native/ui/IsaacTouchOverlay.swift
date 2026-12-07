@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import GameController
 
 // Native UIKit multi-touch twin-stick + action button + dynamic PC mod shortcut overlay
 // wired directly into the native XInput + Win32 keyboard bridge.
@@ -403,6 +404,49 @@ private struct IsaacMultiTouchPadRepresentable: UIViewRepresentable {
     }
 }
 
+private final class IsaacSettingsTapView: UIView, UIGestureRecognizerDelegate {
+    var onTap: (() -> Void)?
+    private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+    private weak var observedWindow: UIWindow?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        detach()
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.requiresExclusiveTouchType = false
+        tap.delegate = self
+        window?.addGestureRecognizer(tap)
+        observedWindow = window
+    }
+
+    func detach() {
+        observedWindow?.removeGestureRecognizer(tap)
+        observedWindow = nil
+    }
+
+    @objc private func tapped() { onTap?() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}
+
+private struct IsaacSettingsTapObserver: UIViewRepresentable {
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> IsaacSettingsTapView {
+        let view = IsaacSettingsTapView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.onTap = onTap
+        return view
+    }
+
+    func updateUIView(_ uiView: IsaacSettingsTapView, context: Context) { uiView.onTap = onTap }
+
+    static func dismantleUIView(_ uiView: IsaacSettingsTapView, coordinator: ()) { uiView.detach() }
+}
+
 // MARK: - SwiftUI Edit-Mode Previews (used only while repositioning/resizing controls)
 
 struct IsaacJoystickPreview: View {
@@ -462,7 +506,10 @@ public struct IsaacTouchOverlayView: View {
 
     @State private var hasPhysicalPad = false
     @State private var selectedSlot: IsaacControlID? = nil
-    private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    @State private var dragOrigin: CGPoint?
+    @State private var settingsOpen = false
+    @State private var gearRevealed = false
+    @State private var hideGearTask: Task<Void, Never>?
 
     private var layoutSnapshots: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot] {
         var map: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot] = [:]
@@ -491,48 +538,19 @@ public struct IsaacTouchOverlayView: View {
                     }
                 }
 
-                // Top floating capsule bar (Mods / Workshop / Co-op / Layout / FPS / Hide)
                 VStack {
-                    HStack(spacing: 8) {
-                        capsuleButton(icon: layout.overlayVisible ? "gamecontroller.fill" : "gamecontroller", label: layout.overlayVisible ? "隐藏键位" : "显示键位") {
-                            layout.overlayVisible.toggle()
-                        }
-                        capsuleButton(icon: "wrench.and.screwdriver.fill", label: "Mod适配") {
-                            onOpenMods()
-                        }
-                        capsuleButton(icon: "square.and.arrow.down.fill", label: "工坊/N网") {
-                            onOpenWorkshop()
-                        }
-                        capsuleButton(icon: "person.2.wave.2.fill", label: "联机") {
-                            onOpenCoop()
-                        }
-                        capsuleButton(icon: "slider.horizontal.3", label: editMode ? "完成布局" : "调键位") {
-                            editMode.toggle()
-                            if !editMode { selectedSlot = nil }
-                        }
-                        capsuleButton(icon: "speedometer", label: "\(targetFPS)f") {
-                            targetFPS = (targetFPS == 60) ? 120 : 60
-                            isaac_bridge_set_target_fps(Int32(targetFPS))
-                        }
-
-                        // Dynamic PC Mod Shortcut Pills (auto-detected by IsaacAutoCompat!)
-                        ForEach(modShortcuts.prefix(3)) { sc in
-                            Button {
-                                isaac_bridge_tap_key(sc.keyCode, 90)
-                            } label: {
-                                Text(sc.label)
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.yellow)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.55))
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.6), lineWidth: 1))
+                    if settingsOpen || editMode {
+                        settingsToolbar
+                    } else if !layout.autoHideSettings || gearRevealed {
+                        HStack {
+                            Spacer()
+                            capsuleButton(icon: "gearshape.fill", label: "设置") {
+                                hideGear()
+                                settingsOpen = true
                             }
                         }
+                        .padding(8)
                     }
-                    .padding(.top, 8)
-                    .padding(.horizontal, 12)
 
                     if editMode {
                         editToolbar
@@ -540,11 +558,101 @@ public struct IsaacTouchOverlayView: View {
                     Spacer()
                 }
             }
+            .coordinateSpace(name: "IsaacTouchLayout")
         }
-        .onReceive(timer) { _ in
-            hasPhysicalPad = isaac_bridge_has_physical_controller()
+        .background {
+            if layout.autoHideSettings && !editMode && !settingsOpen {
+                IsaacSettingsTapObserver(onTap: revealGear)
+            }
+        }
+        .onAppear { updatePhysicalController() }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in updatePhysicalController() }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in updatePhysicalController() }
+        .onChange(of: editMode) { editing in
+            hideGear()
+            if !editing { dragOrigin = nil; layout.save() }
+        }
+        .onDisappear { hideGear(); layout.save() }
+    }
+
+    private var settingsToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if !editMode {
+                    capsuleButton(icon: "xmark", label: "关闭设置") {
+                        settingsOpen = false
+                    }
+                    Toggle("设置键自动隐藏", isOn: $layout.autoHideSettings)
+                        .toggleStyle(.button)
+                        .font(.caption)
+                        .onChange(of: layout.autoHideSettings) { _ in
+                            hideGear()
+                            layout.save()
+                        }
+                }
+                capsuleButton(icon: layout.overlayVisible ? "gamecontroller.fill" : "gamecontroller", label: layout.overlayVisible ? "隐藏键位" : "显示键位") {
+                    layout.overlayVisible.toggle()
+                    layout.save()
+                }
+                capsuleButton(icon: "wrench.and.screwdriver.fill", label: "Mod适配") {
+                    onOpenMods()
+                }
+                capsuleButton(icon: "square.and.arrow.down.fill", label: "工坊/N网") {
+                    onOpenWorkshop()
+                }
+                capsuleButton(icon: "person.2.wave.2.fill", label: "联机") {
+                    onOpenCoop()
+                }
+                capsuleButton(icon: "slider.horizontal.3", label: editMode ? "完成布局" : "调键位") {
+                    editMode.toggle()
+                    if !editMode { selectedSlot = nil }
+                }
+                if UIScreen.main.maximumFramesPerSecond >= 120 {
+                    capsuleButton(icon: "speedometer", label: "\(targetFPS) FPS") {
+                        targetFPS = (targetFPS == 60) ? 120 : 60
+                        isaac_bridge_set_target_fps(Int32(targetFPS))
+                    }
+                }
+
+                // Dynamic PC Mod Shortcut Pills (auto-detected by IsaacAutoCompat!)
+                ForEach(modShortcuts.prefix(3)) { sc in
+                    Button {
+                        isaac_bridge_tap_key(sc.keyCode, 90)
+                    } label: {
+                        Text(sc.label)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.yellow)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.6), lineWidth: 1))
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .padding(.horizontal, 12)
         }
     }
+
+    private func revealGear() {
+        guard !editMode && !settingsOpen && layout.autoHideSettings else { return }
+        hideGearTask?.cancel()
+        gearRevealed = true
+        hideGearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            gearRevealed = false
+        }
+    }
+
+    private func hideGear() {
+        hideGearTask?.cancel()
+        hideGearTask = nil
+        gearRevealed = false
+    }
+
+    private func updatePhysicalController() { hasPhysicalPad = isaac_bridge_has_physical_controller() }
 
     private var shouldShowTouchControls: Bool {
         if editMode { return true }
@@ -582,8 +690,14 @@ public struct IsaacTouchOverlayView: View {
                     set: { layout.updateScale(sel, scale: $0) }
                 ), in: 0.65...1.50)
                 .frame(width: 110)
+                Text("单键透明度").font(.caption)
+                Slider(value: Binding(
+                    get: { layout.config(for: sel).opacity },
+                    set: { layout.updateOpacity(sel, opacity: $0) }
+                ), in: 0.10...1.0)
+                .frame(width: 90)
             }
-            Text("透明度")
+            Text("整体透明度")
                 .font(.caption)
                 .foregroundColor(.white)
             Slider(value: $layout.globalOpacity, in: 0.25...1.0)
@@ -610,26 +724,16 @@ public struct IsaacTouchOverlayView: View {
         let sc = CGFloat(cfg.scale)
 
         Group {
-            switch id {
-            case .moveStick:
-                IsaacJoystickPreview(label: "移动", accent: .cyan, radius: 58 * sc)
-            case .shootStick:
-                IsaacJoystickPreview(label: "泪弹", accent: .pink, radius: 58 * sc)
-            case .bomb:
-                IsaacActionButtonPreview(title: "炸弹", symbol: "flame.fill", accent: .orange, diameter: 54 * sc)
-            case .activeItem:
-                IsaacActionButtonPreview(title: "主动", symbol: "bolt.fill", accent: .green, diameter: 58 * sc)
-            case .cardPill:
-                IsaacActionButtonPreview(title: "卡牌", symbol: "suit.spade.fill", accent: .purple, diameter: 48 * sc)
-            case .dropSwap:
-                IsaacActionButtonPreview(title: "丢弃", symbol: "arrow.triangle.2.circlepath", accent: .yellow, diameter: 48 * sc)
-            case .mapButton:
-                IsaacActionButtonPreview(title: "地图", symbol: "map.fill", accent: .blue, diameter: 42 * sc)
-            case .pauseButton:
-                IsaacActionButtonPreview(title: "暂停", symbol: "pause.fill", accent: .gray, diameter: 42 * sc)
+            if let spec = kIsaacControlSpecs.first(where: { $0.id == id }) {
+                if spec.isStick {
+                    IsaacJoystickPreview(label: spec.title, accent: Color(uiColor: spec.accent), radius: spec.baseRadius * sc)
+                } else {
+                    IsaacActionButtonPreview(title: spec.title, symbol: spec.symbol, accent: Color(uiColor: spec.accent),
+                                             diameter: spec.baseRadius * sc * 2)
+                }
             }
         }
-        .opacity(0.95)
+        .opacity(cfg.opacity * layout.globalOpacity)
         .overlay(
             selectedSlot == id
                 ? RoundedRectangle(cornerRadius: 12).stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [4]))
@@ -637,10 +741,19 @@ public struct IsaacTouchOverlayView: View {
         )
         .position(pos)
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("IsaacTouchLayout"))
                 .onChanged { val in
                     selectedSlot = id
-                    layout.updatePosition(id, normalized: CGPoint(x: val.location.x / max(1, size.width), y: val.location.y / max(1, size.height)))
+                    if dragOrigin == nil { dragOrigin = pos }
+                    let origin = dragOrigin ?? pos
+                    layout.updatePosition(id, normalized: CGPoint(
+                        x: (origin.x + val.translation.width) / max(1, size.width),
+                        y: (origin.y + val.translation.height) / max(1, size.height)
+                    ), persist: false)
+                }
+                .onEnded { _ in
+                    dragOrigin = nil
+                    layout.save()
                 }
         )
     }

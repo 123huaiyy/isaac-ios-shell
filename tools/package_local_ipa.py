@@ -26,7 +26,10 @@ LIFTED_DYLIB = ROOT / "work" / "v19720" / "ios_out" / "libisaac_lifted.dylib"
 SEGS_BIN = ROOT / "work" / "v19720" / "host" / "isaac.segs.bin"
 
 STORE_EXTS = {".a", ".png", ".ogg", ".ogv", ".jpg", ".jpeg", ".zip", ".mp4", ".wav"}
-LEGACY_CHINESE_OPTIONS = ("optionsextra.png", "optionsmenu.anm2", "optionsmenu.png", "optionsmenudark.png")
+LEGACY_CHINESE_MENUS = (
+    "gamemenu.anm2", "gamemenu.png",
+    "optionsextra.png", "optionsmenu.anm2", "optionsmenu.png", "optionsmenudark.png",
+)
 
 
 def file_entry(src: Path, arcname: str, mode: int, compress: int) -> zipfile.ZipInfo:
@@ -56,8 +59,8 @@ def archive_path_hash(path: str) -> tuple[int, int]:
 
 
 def append_chinese_archive(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
-    # The shipped Chinese options artwork predates the Repentance+ controls.
-    # With those four index entries absent the engine uses its current menu.
+    # The shipped Chinese menu artwork predates Repentance+'s online entry
+    # and settings. Without these index entries the engine uses its current menus.
     # The original archive and all localized artwork bytes stay intact.
     data = bytearray(src.read_bytes())
     if len(data) < 16 or data[:7] != b"ARCH000":
@@ -65,7 +68,7 @@ def append_chinese_archive(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
     table_offset, count = struct.unpack_from("<IH", data, 8)
     if table_offset < 16 or table_offset + count * 20 != len(data):
         raise ValueError(f"Invalid Chinese resource archive index: {src}")
-    excluded = {archive_path_hash(f"resources.zh/gfx/ui/main menu/{name}") for name in LEGACY_CHINESE_OPTIONS}
+    excluded = {archive_path_hash(f"resources.zh/gfx/ui/main menu/{name}") for name in LEGACY_CHINESE_MENUS}
     rows = [data[pos:pos + 20] for pos in range(table_offset, len(data), 20)]
     compatible = [row for row in rows if struct.unpack_from("<II", row) not in excluded]
     struct.pack_into("<H", data, 12, len(compatible))

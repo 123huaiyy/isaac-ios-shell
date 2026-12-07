@@ -262,7 +262,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v8 Stability) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v9 Sprite Fix) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);

@@ -33,6 +33,7 @@ bool isaac_bridge_start_engine(const char *segs_path,
 void isaac_bridge_request_stop(void);
 bool isaac_bridge_is_running(void);
 int  isaac_bridge_frame_count(void);
+uint64_t isaac_bridge_presented_frame_count(void);
 int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap);
 
 // Input bridge (Virtual touch buttons/sticks + keyboard + GCController slots 0..3)

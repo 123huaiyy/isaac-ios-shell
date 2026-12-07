@@ -495,6 +495,48 @@ struct IsaacActionButtonPreview: View {
     }
 }
 
+private struct IsaacFPSView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var fps: Int?
+
+    var body: some View {
+        Text(fps.map { "\($0) FPS" } ?? "– FPS")
+            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.65), in: Capsule())
+            .accessibilityLabel("实时帧率")
+            .accessibilityValue(fps.map { "\($0) FPS" } ?? "正在采样")
+            .allowsHitTesting(false)
+            .task(id: scenePhase) { await sampleFPS() }
+    }
+
+    @MainActor
+    private func sampleFPS() async {
+        fps = nil
+        guard scenePhase == .active else { return }
+
+        let clock = ContinuousClock()
+        var lastTime = clock.now
+        var lastCount = isaac_bridge_presented_frame_count()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            let time = clock.now
+            let count = isaac_bridge_presented_frame_count()
+            let elapsed = (time - lastTime).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            if seconds > 0, count >= lastCount {
+                let rate = Int((Double(count - lastCount) / seconds).rounded())
+                if rate != fps { fps = rate }
+            }
+            lastTime = time
+            lastCount = count
+        }
+    }
+}
+
 public struct IsaacTouchOverlayView: View {
     @ObservedObject var layout = IsaacGamepadLayoutStore.shared
     let modShortcuts: [IsaacModShortcut]
@@ -503,6 +545,7 @@ public struct IsaacTouchOverlayView: View {
     let onOpenWorkshop: () -> Void
     let onOpenCoop: () -> Void
     @Binding var targetFPS: Int
+    @AppStorage("isaac.ios.showFPS") private var showFPS = false
 
     @State private var hasPhysicalPad = false
     @State private var selectedSlot: IsaacControlID? = nil
@@ -565,6 +608,11 @@ public struct IsaacTouchOverlayView: View {
                 IsaacSettingsTapObserver(onTap: revealGear)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if showFPS && !settingsOpen && !editMode {
+                IsaacFPSView().padding(8)
+            }
+        }
         .onAppear { updatePhysicalController() }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in updatePhysicalController() }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in updatePhysicalController() }
@@ -589,6 +637,9 @@ public struct IsaacTouchOverlayView: View {
                             hideGear()
                             layout.save()
                         }
+                    Toggle("显示实时帧率", isOn: $showFPS)
+                        .toggleStyle(.button)
+                        .font(.caption)
                 }
                 capsuleButton(icon: layout.overlayVisible ? "gamecontroller.fill" : "gamecontroller", label: layout.overlayVisible ? "隐藏键位" : "显示键位") {
                     layout.overlayVisible.toggle()

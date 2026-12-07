@@ -49,6 +49,7 @@ static uint64_t g_vsync_tick;
 static uint64_t g_present_tick; /* Last display tick consumed by the engine. */
 static bool g_is_foreground = true;
 static IsaacFrameWindow g_frame_window;
+static std::atomic<uint64_t> g_presented_frames{0};
 
 extern int  isaac_input_resize(int w, int h);
 extern void isaac_gl_invalidate_viewport(void);
@@ -107,6 +108,7 @@ static int ios_wait_for_display(void) {
 }
 
 GLuint isaac_ios_default_fbo(void) { return g_default_fbo; }
+uint64_t isaac_ios_presented_frame_count(void) { return g_presented_frames.load(std::memory_order_relaxed); }
 int    isaac_ios_backing_width(void) { return (int)g_backing_w; }
 int    isaac_ios_backing_height(void) { return (int)g_backing_h; }
 void   isaac_ios_get_drawable_size(int *w_out, int *h_out) {
@@ -294,6 +296,7 @@ void isaac_ios_present_frame(void) {
         glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
         glBindRenderbuffer(GL_RENDERBUFFER, g_color_rb);
         presented = [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
+        if (presented) g_presented_frames.fetch_add(1, std::memory_order_relaxed);
         if ((GLuint)prev_rb != g_color_rb) {
             glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
         }

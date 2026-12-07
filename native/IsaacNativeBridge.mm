@@ -31,6 +31,7 @@ typedef int  (*fn_isaac_run_boot)(int verbose);
 typedef int  (*fn_isaac_run_main)(void);
 typedef void (*fn_isaac_native_request_stop)(void);
 typedef int  (*fn_isaac_native_get_frame_count)(void);
+typedef uint64_t (*fn_isaac_ios_presented_frame_count)(void);
 typedef void (*fn_isaac_native_set_key)(int vk, int down);
 typedef void (*fn_isaac_native_set_pad)(int slot, int connected, uint16_t buttons,
                                         uint8_t lt, uint8_t rt,
@@ -52,6 +53,7 @@ struct HostAPI {
     fn_isaac_run_main               run_main;
     fn_isaac_native_request_stop    request_stop;
     fn_isaac_native_get_frame_count get_frame_count;
+    fn_isaac_ios_presented_frame_count presented_frame_count;
     fn_isaac_native_set_key         set_key;
     fn_isaac_native_set_pad         set_pad;
     fn_isaac_native_set_rumble_cb   set_rumble_cb;
@@ -270,7 +272,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v11 Language and Frame Pacing) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v12 Live FPS) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -328,6 +330,7 @@ bool isaac_bridge_load_host_dylib(char *err_buf, int err_cap) {
             g_host.run_main           = (fn_isaac_run_main)dlsym(h, "isaac_run_main");
             g_host.request_stop       = (fn_isaac_native_request_stop)dlsym(h, "isaac_native_request_stop");
             g_host.get_frame_count    = (fn_isaac_native_get_frame_count)dlsym(h, "isaac_native_get_frame_count");
+            g_host.presented_frame_count = (fn_isaac_ios_presented_frame_count)dlsym(h, "isaac_ios_presented_frame_count");
             g_host.set_key            = (fn_isaac_native_set_key)dlsym(h, "isaac_native_set_key");
             g_host.set_pad            = (fn_isaac_native_set_pad)dlsym(h, "isaac_native_set_pad");
             g_host.set_rumble_cb      = (fn_isaac_native_set_rumble_cb)dlsym(h, "isaac_native_set_rumble_cb");
@@ -461,6 +464,9 @@ bool isaac_bridge_start_engine(const char *segs_path,
 void isaac_bridge_request_stop(void)  { if (g_host.request_stop) g_host.request_stop(); }
 bool isaac_bridge_is_running(void)    { return g_engine_running; }
 int  isaac_bridge_frame_count(void)   { return g_host.get_frame_count ? g_host.get_frame_count() : 0; }
+uint64_t isaac_bridge_presented_frame_count(void) {
+    return g_host.presented_frame_count ? g_host.presented_frame_count() : 0;
+}
 int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap) {
     if (!out_buf || out_cap <= 1) return 0;
     return snprintf(out_buf, (size_t)out_cap, "%s", g_boot_stage);

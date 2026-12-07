@@ -46,6 +46,7 @@ static bool g_has_drawable_backing = false; /* Engine thread. */
 static pthread_mutex_t g_vsync_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_vsync_changed = PTHREAD_COND_INITIALIZER;
 static uint64_t g_vsync_tick;
+static uint64_t g_present_tick; /* Last display tick consumed by the engine. */
 static bool g_is_foreground = true;
 static IsaacFrameWindow g_frame_window;
 
@@ -76,14 +77,14 @@ extern void isaac_gl_invalidate_viewport(void);
 
 static IsaacVSyncProxy *g_vsync_proxy = nil;
 
-static int ios_wait_for_next_tick(void) {
+static int ios_wait_for_display(void) {
     pthread_mutex_lock(&g_vsync_lock);
     int resumed = 0;
     while (!g_is_foreground) {
         resumed = 1;
         pthread_cond_wait(&g_vsync_changed, &g_vsync_lock);
     }
-    const uint64_t tick = g_vsync_tick;
+    const uint64_t tick = g_present_tick;
     const double deadline = CACurrentMediaTime() + 0.020;
     while (g_vsync_tick == tick && g_is_foreground) {
         const double left = deadline - CACurrentMediaTime();
@@ -96,6 +97,7 @@ static int ios_wait_for_next_tick(void) {
         pthread_cond_wait(&g_vsync_changed, &g_vsync_lock);
     }
     const int missed_tick = (g_vsync_tick == tick);
+    g_present_tick = g_vsync_tick;
     pthread_mutex_unlock(&g_vsync_lock);
     if (resumed) {
         g_frame_window = {};
@@ -274,10 +276,8 @@ extern void isaac_native_note_frame(void);
 extern void isaac_web_present(void);
 void isaac_ios_present_frame(void) {
     isaac_native_note_frame();
-    if (!g_eagl_ctx || !g_color_rb) {
-        ios_wait_for_next_tick();
-        return;
-    }
+    const int missed_tick = ios_wait_for_display();
+    if (!g_eagl_ctx || !g_color_rb) return;
     [EAGLContext setCurrentContext:g_eagl_ctx];
     if (g_layer_attached.load() && g_surface_dirty.exchange(false)) {
         ios_gl_rebuild_storage();
@@ -300,7 +300,6 @@ void isaac_ios_present_frame(void) {
     }
 
     const double present_ms = CACurrentMediaTime() * 1000.0;
-    const int missed_tick = ios_wait_for_next_tick();
     IsaacFrameReport report;
     if (missed_tick >= 0 && isaac_frame_sample(&g_frame_window, present_ms, presented, missed_tick, &report)) {
         fprintf(stderr, "[isaac][fps] %.1f fps p95=%.2f ms p99=%.2f ms max=%.2f ms failed=%u tick_timeouts=%u\n",

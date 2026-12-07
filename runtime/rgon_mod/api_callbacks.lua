@@ -590,7 +590,7 @@ rawset(Isaac, "RunCallback", function(id, ...) return run(id, nil, ...) end)
 -- f(run, id, param, ...) in front of one callback of the engine's.
 do
   local r32 = B.r32
-  local engine = r32(0x00c71690)                       -- g_LuaEngine (asm: ModManager::Reset reads it at 0x008f8c02)
+  local engine = r32(0x00c9a614)                       -- J514 g_LuaEngine (read before RunScript at 0x008ffd3d)
   local holder = engine ~= 0 and r32(engine + 0x10) or 0
   if B.registry and holder ~= 0 and r32(holder) ~= 0 and r32(holder) == r32(engine + 0x18) then
     local key = B.ri32(holder + 4)

@@ -8,7 +8,7 @@ import re
 import shutil
 from pathlib import Path
 
-ROOT = Path(r"E:\IsaacIOS")
+ROOT = Path(__file__).resolve().parents[1]
 UP_RGON = ROOT / "upstream" / "the-browsing-of-isaac" / "scripts" / "recomp" / "rgon"
 WORK = ROOT / "work" / "v19720"
 GU_DIR = WORK / "lift" / "gu"
@@ -54,6 +54,7 @@ def build_va_reloc_map(hooks_data: dict) -> dict[str, str]:
     reloc: dict[str, str] = {
         # Core engine globals (v1.9.7.17 -> v1.9.7.20.J514)
         "0x00c71678": "0x00c9a5f8",  # g_Game
+        "0x00c71690": "0x00c9a614",  # g_LuaEngine
         "0x00c7169c": "0x00c9fa0c",  # g_Manager
         "0x00c5d878": "0x00c80068",  # g_InputManager
         "0x00959650": "0x0096b300",  # Manager::Render

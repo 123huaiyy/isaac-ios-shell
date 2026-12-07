@@ -337,7 +337,7 @@ static void mkdirs_for_file(const char *fullpath) {
     }
 }
 
-static void build_persist_path(const char *key, const char *src, char *out, size_t cap) {
+static int build_persist_path(const char *key, const char *src, char *out, size_t cap) {
     const char *rel = (src && src[0]) ? src : key;
     const char *known = vmap_find(rel);
     if (known && g_docs_root[0]) {
@@ -345,41 +345,53 @@ static void build_persist_path(const char *key, const char *src, char *out, size
         while (g_docs_root[i] && known[i] && (known[i] == g_docs_root[i] ||
                (isaac_path_separator(known[i]) && isaac_path_separator(g_docs_root[i])))) ++i;
         if (!g_docs_root[i] && isaac_path_separator(known[i])) {
-            snprintf(out, cap, "%s", known);
-            return;
+            const int length = snprintf(out, cap, "%s", known);
+            return length >= 0 && (size_t)length < cap;
         }
     }
-    while (*rel == '/' || *rel == '\\') ++rel;
-    /* Strip virtual C: drive prefix if present */
-    if ((rel[0] == 'c' || rel[0] == 'C') && rel[1] == ':') {
-        rel += 2;
-        while (*rel == '/' || *rel == '\\') ++rel;
-    }
-    snprintf(out, cap, "%s/%s", g_docs_root[0] ? g_docs_root : ".", rel);
-    for (char *p = out; *p; ++p) if (*p == '\\') *p = '/';
+    char normalized[1024];
+    if (!normalize_game_path(rel, normalized, sizeof normalized) || !normalized[0]) return 0;
+    rel = normalized;
+    if (!strncasecmp(rel, "c:/", 3)) rel += 3;
+    if (!*rel || strchr(rel, ':') || !strcmp(rel, "..") || !strncmp(rel, "../", 3) ||
+        strstr(rel, "/../")) return 0;
+    const size_t len = strlen(rel);
+    if (len >= 3 && strcmp(rel + len - 3, "/..") == 0) return 0;
+    const int length = snprintf(out, cap, "%s/%s", g_docs_root[0] ? g_docs_root : ".", rel);
+    return length >= 0 && (size_t)length < cap;
 }
 
 static int native_disk_persist(const char *key, const char *src, const uint8_t *data, uint32_t len) {
     char full[1024];
-    build_persist_path(key, src, full, sizeof(full));
+    if (!build_persist_path(key, src, full, sizeof full)) return 0;
     mkdirs_for_file(full);
-    FILE *f = fopen(full, "wb");
+    char pending[sizeof full + sizeof ".isaac-tmp"];
+    snprintf(pending, sizeof pending, "%s.isaac-tmp", full);
+    FILE *f = fopen(pending, "wb");
     if (!f) return 0;
-    size_t w = len ? fwrite(data, 1, len, f) : 0;
-    fclose(f);
-    if (w == len) {
+    const size_t written = len ? fwrite(data, 1, len, f) : 0;
+    const int closed = fclose(f);
+    int replaced = 0;
+    if (!closed && written == len) {
+#if defined(_WIN32)
+        replaced = MoveFileExA(pending, full, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        replaced = rename(pending, full) == 0;
+#endif
+    }
+    if (replaced) {
         const char *rel = (src && src[0]) ? src : key;
         const char *previous = vmap_find(rel);
         if (!previous || strcmp(previous, full) != 0) vmap_add(rel, full, len);
         return 1;
     }
+    remove(pending);
     return 0;
 }
 
 static int native_disk_unlink(const char *key, const char *src) {
     char full[1024];
-    build_persist_path(key, src, full, sizeof(full));
-    return remove(full) == 0 ? 1 : 0;
+    return build_persist_path(key, src, full, sizeof full) && remove(full) == 0;
 }
 
 static void seed_tree_recursive(const char *host_dir, const char *vprefix) {
@@ -460,6 +472,8 @@ void isaac_native_mount_dirs(const char *bundle_game_dir, const char *docs_dir) 
         seed_tree_recursive(sub, "documents");
         snprintf(sub, sizeof(sub), "%s/mods", docs_dir);
         seed_tree_recursive(sub, "mods");
+        snprintf(sub, sizeof(sub), "%s/isaac/data", docs_dir);
+        seed_tree_recursive(sub, "data");
         snprintf(sub, sizeof(sub), "%s/data", docs_dir);
         seed_tree_recursive(sub, "data");
         snprintf(sub, sizeof(sub), "%s/saves", docs_dir);

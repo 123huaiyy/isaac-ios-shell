@@ -923,5 +923,5 @@ B.gate(R, ALLOW)
 do
   local n = 0
   for _ in pairs(R.Implemented) do n = n + 1 end
-  log(string.format("API %s for game v1.9.7.17: %d name(s) implemented", VERSION, n))
+  log(string.format("API %s for game v1.9.7.20: %d name(s) implemented", VERSION, n))
 end

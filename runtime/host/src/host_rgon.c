@@ -97,7 +97,7 @@ static char g_boot_key;
 static uint32_t addr_arg(lua_State *L, int i, uint32_t n) {
     const uint32_t a = (uint32_t)luaL_checkinteger(L, i);
     if (a < 0x1000u || !isaac_is_guest_va(a) || a + n < a || !isaac_is_guest_va(a + n - 1u))
-        luaL_error(L, "rgon: 0x%08x (+%d) is not guest memory", (int)a, (int)n);
+        luaL_error(L, "rgon: %p (+%d) is not guest memory", (void *)(uintptr_t)a, (int)n);
     return a;
 }
 
@@ -165,7 +165,7 @@ static int l_stdstr(lua_State *L) {
     const uint32_t n = isaac_r32(a + 16u), cap = isaac_r32(a + 20u);
     const uint32_t p = cap >= 16u ? isaac_r32(a) : a;
     if (n > (1u << 20) || n > cap || p < 0x1000u || !isaac_is_guest_va(p) || !isaac_is_guest_va(p + n))
-        return luaL_error(L, "rgon: 0x%08x is not a std::string", (int)a);
+        return luaL_error(L, "rgon: %p is not a std::string", (void *)(uintptr_t)a);
     lua_pushlstring(L, (const char *)isaac_g(p), n);
     return 1;
 }
@@ -206,7 +206,7 @@ static uint32_t reg_field(lua_State *L, int t, const char *name) {
 }
 static int l_call(lua_State *L) {
     const uint32_t va = (uint32_t)luaL_checkinteger(L, 1);
-    if (!isaac_in_image(va)) return luaL_error(L, "rgon: call to 0x%08x, which is not in the image", (int)va);
+    if (!isaac_in_image(va)) return luaL_error(L, "rgon: call to %p, which is not in the image", (void *)(uintptr_t)va);
     CpuState cpu;
     rgon_cpu_init_fast(&cpu);
     if (lua_istable(L, 2)) {

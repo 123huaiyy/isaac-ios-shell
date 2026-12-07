@@ -381,7 +381,9 @@ void imp_kernel32__GetEnvironmentVariableA(CpuState *restrict cpu) {
 
 void imp_kernel32__GetCurrentDirectoryA(CpuState *restrict cpu) {
     uint32_t nSize = isaac_arg(cpu, 0), lpBuffer = isaac_arg(cpu, 1);
-    const char *cwd = ".";
+    /* The engine's file resolver sends drive-qualified mod paths to the disk
+     * layer. A relative cwd sends those paths to the packed-resource index. */
+    const char *cwd = "C:/Isaac";
     size_t need = strlen(cwd) + 1;
     if (need > nSize) {
         cpu->EAX = (uint32_t)need;

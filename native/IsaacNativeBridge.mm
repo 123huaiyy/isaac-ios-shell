@@ -15,6 +15,7 @@
 #import <dlfcn.h>
 #import <execinfo.h>
 #import <fcntl.h>
+#include <math.h>
 #import <pthread.h>
 #import <signal.h>
 #import <stdio.h>
@@ -262,7 +263,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v9 Sprite Fix) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v10 Frame Pacing) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -513,6 +514,14 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 
 } /* extern "C" */
 
+static CGFloat isaacDrawableScale(CGSize bounds) {
+    const CGFloat screenScale = fmin(UIScreen.mainScreen.scale, 2.0);
+    const CGFloat viewArea = bounds.width * bounds.height;
+    const CGFloat maxDrawablePixels = 1000000.0;
+    // Limit GPU fill on large displays. UIKit controls still use view points.
+    return viewArea > 0.0 ? fmin(screenScale, sqrt(maxDrawablePixels / viewArea)) : screenScale;
+}
+
 /* Lazy OpenGLES CAEAGLLayer host view: ZERO compile-time OpenGLES linkage on main Isaac executable */
 @implementation IsaacGLHostView
 
@@ -548,8 +557,7 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 - (void)isaacCommonInit {
     self.opaque = YES;
     self.backgroundColor = [UIColor blackColor];
-    /* Cap Retina scale at 2.0x: crisp 1080p-class pixel-art without 4096x2048 3x FBO overhead */
-    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
+    CGFloat scale = isaacDrawableScale(self.bounds.size);
     self.contentScaleFactor = scale;
     CALayer *glLayer = self.layer;
     glLayer.opaque = YES;
@@ -576,7 +584,7 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
+    CGFloat scale = isaacDrawableScale(self.bounds.size);
     self.contentScaleFactor = scale;
     self.layer.contentsScale = scale;
     isaac_bridge_mark_surface_dirty();

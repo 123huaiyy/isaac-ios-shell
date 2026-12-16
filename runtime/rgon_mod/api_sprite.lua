@@ -185,7 +185,7 @@ frame_data("GetLayerFrameData", STATE)
 frame_data("GetOverlayLayerFrameData", OVERLAY)
 
 -- Sprite:GetNullFrame(nullLayerName) / :GetOverlayNullFrame(name) -> where that null layer is this frame
---   NullFrame* AnimationState::GetNullFrame(const char*), 0x0040ace0 (a REPENTOGON signature that matches once here)
+--   NullFrame* AnimationState::GetNullFrame(const char*), 0x0040bfa0 (a REPENTOGON signature that matches once here)
 local function null(name, state)
   method("Sprite", name, function(self, layer_name)
     if type(layer_name) ~= "string" then error("bad argument #1 to '" .. name .. "' (string expected, got " .. type(layer_name) .. ")", 2) end
@@ -193,7 +193,7 @@ local function null(name, state)
     local s = B.alloc(#layer_name + 1)
     for i = 1, #layer_name do w8(s + i - 1, layer_name:byte(i)) end
     w8(s + #layer_name, 0)
-    local found = call(0x0040ace0, a + state, s)
+    local found = call(0x0040bfa0, a + state, s)
     B.free(s)
     return null_frame(found)
   end)
@@ -202,9 +202,9 @@ null("GetNullFrame", STATE)
 null("GetOverlayNullFrame", OVERLAY)
 
 -- Overlay event and playback controls (AnimationState at ANM2 + 0x50):
---   AnimationState::IsEventTriggered(const char*)  = 0x0040add0 (ret 4)
---   AnimationState::WasEventTriggered(const char*) = 0x0040ae70 (ret 4)
---   AnimationState::Rewind()                       = 0x0040a1b0
+--   AnimationState::IsEventTriggered(const char*)  = 0x0040c090 (ret 4)
+--   AnimationState::WasEventTriggered(const char*) = 0x0040c130 (ret 4)
+--   AnimationState::Rewind()                       = 0x0040b470
 --   AnimationState fields: +0x04 _animData, +0x10 _animFrame (f32), +0x14 _isPlaying (bool)
 local function overlay_event(name, va)
   method("Sprite", name, function(self, event_name)
@@ -218,8 +218,8 @@ local function overlay_event(name, va)
     return hit
   end)
 end
-overlay_event("IsOverlayEventTriggered", 0x0040add0)
-overlay_event("WasOverlayEventTriggered", 0x0040ae70)
+overlay_event("IsOverlayEventTriggered", 0x0040c090)
+overlay_event("WasOverlayEventTriggered", 0x0040c130)
 
 method("Sprite", "StopOverlay", function(self)
   local ov = this(self, "StopOverlay") + OVERLAY
@@ -228,7 +228,7 @@ end)
 method("Sprite", "ContinueOverlay", function(self)
   local ov = this(self, "ContinueOverlay") + OVERLAY
   if r32(ov + 4) ~= 0 then
-    if rf32(ov + 0x10) < 0 then call(0x0040a1b0, ov) end
+    if rf32(ov + 0x10) < 0 then call(0x0040b470, ov) end
     w8(ov + 0x14, 1)
   end
 end)

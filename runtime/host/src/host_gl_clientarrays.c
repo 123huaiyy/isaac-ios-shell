@@ -203,7 +203,7 @@ static int quad_mode(void) {
     if (g_quad_mode < 0) { const char *e = getenv("ISAAC_GL_QUAD_IBO"); g_quad_mode = (e && *e == '0') ? 0 : 1; }
     return g_quad_mode;
 }
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
 static void vao_unbind_gl_now(void);
 #endif
 /* the static buffer for `type` holds at least `quads` quads (grown by doubling, bound on return) */
@@ -211,7 +211,7 @@ static int quad_ibo_ready(uint32_t type, uint32_t quads) {
     int k = type == GL_UNSIGNED_INT ? 1 : 0;
     uint32_t limit = k ? (1u << 24) : 65536u / 4u;          /* the index type's reach (16 M quads is plenty) */
     if (quads > limit) return 0;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     /* Never mutate a cached VAO's ELEMENT_ARRAY_BUFFER binding. */
     vao_unbind_gl_now();
 #endif
@@ -306,8 +306,8 @@ typedef struct { int valid; uint32_t gen, base, mask; GLsizei stride; uint32_t r
 static gl_seg g_seg;
 static uint32_t g_skip_bind, g_skip_ptr, g_sent_ptr, g_sent_enable, g_seg_draws, g_seg_moves;
 
-#ifdef ISAAC_WEB
-/* Release 31: linear-memory WebGL2 command buffer + single-upload vertex staging.
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
+/* Release 31: linear-memory GLES3/WebGL2 command buffer + single-upload vertex staging.
  * All frequent per-draw GL state/uniform/FBO/clear/attrib/draw calls pack into
  * a compact uint32 command stream (128 KB) and a 512 KB vertex staging buffer,
  * replayed in ONE EM_JS call per flush using direct WebGL2 garbage-free APIs
@@ -419,10 +419,248 @@ static inline int quad_batch_on(void) {
 }
 int isaac_gl_batch_active(void) { return g_cmd_n != 0u || g_vstage_used != 0u; }
 
-extern void /* native C draw path */ (void)(uint32_t vbuf_id, uint32_t vring_base,
-                                     const uint8_t *vstage_ptr, uint32_t vstage_used,
-                                     uint32_t vbuf_rebind,
-                                     const uint32_t *cmd_ptr, uint32_t cmd_words);
+#ifdef ISAAC_WEB
+extern void isaac_gl_exec_batch_js(uint32_t vbuf_id, uint32_t vring_base,
+                                   const uint8_t *vstage_ptr, uint32_t vstage_used,
+                                   uint32_t vbuf_rebind,
+                                   const uint32_t *cmd_ptr, uint32_t cmd_words);
+#elif defined(ISAAC_NATIVE_GL)
+extern GLuint isaac_ios_default_fbo(void);
+static inline GLfloat glc_u32_f32(uint32_t u) {
+    GLfloat f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+static void isaac_gl_exec_batch_native(uint32_t vbuf_id, uint32_t vring_base,
+                                       const uint8_t *vstage_ptr, uint32_t vstage_used,
+                                       uint32_t vbuf_rebind,
+                                       const uint32_t *cmd_ptr, uint32_t cmd_words) {
+    if (vstage_used) {
+        if (vbuf_rebind) glBindBuffer(GL_ARRAY_BUFFER, (GLuint)vbuf_id);
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)vring_base, (GLsizeiptr)vstage_used, vstage_ptr);
+    }
+    if (!cmd_words) return;
+    for (uint32_t p = 0; p < cmd_words; ) {
+        uint32_t op = cmd_ptr[p++];
+        switch (op) {
+        case GLC_DRAW_ELEM: {
+            GLenum mode = (GLenum)cmd_ptr[p++];
+            GLsizei cnt = (GLsizei)(int32_t)cmd_ptr[p++];
+            GLenum ty = (GLenum)cmd_ptr[p++];
+            uintptr_t off = (uintptr_t)cmd_ptr[p++];
+            glDrawElements(mode, cnt, ty, (const void *)off);
+            break;
+        }
+        case GLC_BIND_BUF: {
+            GLenum tgt = (GLenum)cmd_ptr[p++];
+            GLuint id = (GLuint)cmd_ptr[p++];
+            glBindBuffer(tgt, id);
+            break;
+        }
+        case GLC_ATTRIB_PTR: {
+            GLuint idx = (GLuint)cmd_ptr[p++];
+            GLint sz = (GLint)(int32_t)cmd_ptr[p++];
+            GLenum ty = (GLenum)cmd_ptr[p++];
+            GLboolean norm = (GLboolean)(cmd_ptr[p++] != 0u);
+            GLsizei str = (GLsizei)(int32_t)cmd_ptr[p++];
+            uintptr_t off = (uintptr_t)cmd_ptr[p++];
+            glVertexAttribPointer(idx, sz, ty, norm, str, (const void *)off);
+            break;
+        }
+        case GLC_ENABLE_ATTR:
+            glEnableVertexAttribArray((GLuint)cmd_ptr[p++]);
+            break;
+        case GLC_DISABLE_ATTR:
+            glDisableVertexAttribArray((GLuint)cmd_ptr[p++]);
+            break;
+        case GLC_ACTIVE_TEX:
+            glActiveTexture((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_BIND_TEX: {
+            GLenum tgt = (GLenum)cmd_ptr[p++];
+            GLuint id = (GLuint)cmd_ptr[p++];
+            glBindTexture(tgt, id);
+            break;
+        }
+        case GLC_USE_PROG:
+            glUseProgram((GLuint)cmd_ptr[p++]);
+            break;
+        case GLC_BLEND_EQ:
+            glBlendEquation((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_BLEND_FUNC: {
+            GLenum sr = (GLenum)cmd_ptr[p++], dr = (GLenum)cmd_ptr[p++];
+            GLenum sa = (GLenum)cmd_ptr[p++], da = (GLenum)cmd_ptr[p++];
+            glBlendFuncSeparate(sr, dr, sa, da);
+            break;
+        }
+        case GLC_ENABLE_CAP:
+            glEnable((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_DISABLE_CAP:
+            glDisable((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_VIEWPORT: {
+            GLint vx = (GLint)(int32_t)cmd_ptr[p++], vy = (GLint)(int32_t)cmd_ptr[p++];
+            GLsizei vw = (GLsizei)(int32_t)cmd_ptr[p++], vh = (GLsizei)(int32_t)cmd_ptr[p++];
+            glViewport(vx, vy, vw, vh);
+            break;
+        }
+        case GLC_CLEAR_COLOR: {
+            GLfloat cr = glc_u32_f32(cmd_ptr[p++]), cg = glc_u32_f32(cmd_ptr[p++]);
+            GLfloat cb = glc_u32_f32(cmd_ptr[p++]), ca = glc_u32_f32(cmd_ptr[p++]);
+            glClearColor(cr, cg, cb, ca);
+            break;
+        }
+        case GLC_CLEAR_DEPTH:
+            glClearDepthf(glc_u32_f32(cmd_ptr[p++]));
+            break;
+        case GLC_CLEAR:
+            glClear((GLbitfield)cmd_ptr[p++]);
+            break;
+        case GLC_CULL_FACE:
+            glCullFace((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_DEPTH_FUNC:
+            glDepthFunc((GLenum)cmd_ptr[p++]);
+            break;
+        case GLC_BIND_FBO: {
+            GLenum tgt = (GLenum)cmd_ptr[p++];
+            GLuint id = (GLuint)cmd_ptr[p++];
+            if (id == 0u) id = isaac_ios_default_fbo();
+            glBindFramebuffer(tgt, id);
+            break;
+        }
+        case GLC_BIND_RB: {
+            GLenum tgt = (GLenum)cmd_ptr[p++];
+            GLuint id = (GLuint)cmd_ptr[p++];
+            glBindRenderbuffer(tgt, id);
+            break;
+        }
+        case GLC_FBO_TEX2D: {
+            GLenum tgt = (GLenum)cmd_ptr[p++], att = (GLenum)cmd_ptr[p++], tt = (GLenum)cmd_ptr[p++];
+            GLuint tid = (GLuint)cmd_ptr[p++];
+            GLint lvl = (GLint)(int32_t)cmd_ptr[p++];
+            glFramebufferTexture2D(tgt, att, tt, tid, lvl);
+            break;
+        }
+        case GLC_FBO_RB: {
+            GLenum tgt = (GLenum)cmd_ptr[p++], att = (GLenum)cmd_ptr[p++], rbt = (GLenum)cmd_ptr[p++];
+            GLuint rid = (GLuint)cmd_ptr[p++];
+            glFramebufferRenderbuffer(tgt, att, rbt, rid);
+            break;
+        }
+        case GLC_TEX_PARAMI: {
+            GLenum tgt = (GLenum)cmd_ptr[p++], pn = (GLenum)cmd_ptr[p++];
+            GLint pv = (GLint)(int32_t)cmd_ptr[p++];
+            glTexParameteri(tgt, pn, pv);
+            break;
+        }
+        case GLC_UNI_1I: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++], v0 = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform1i(loc, v0);
+            break;
+        }
+        case GLC_UNI_1F: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform1f(loc, glc_u32_f32(cmd_ptr[p++]));
+            break;
+        }
+        case GLC_UNI_2F: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLfloat f0 = glc_u32_f32(cmd_ptr[p++]), f1 = glc_u32_f32(cmd_ptr[p++]);
+            glUniform2f(loc, f0, f1);
+            break;
+        }
+        case GLC_UNI_3F: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLfloat f0 = glc_u32_f32(cmd_ptr[p++]), f1 = glc_u32_f32(cmd_ptr[p++]), f2 = glc_u32_f32(cmd_ptr[p++]);
+            glUniform3f(loc, f0, f1, f2);
+            break;
+        }
+        case GLC_UNI_4F: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLfloat f0 = glc_u32_f32(cmd_ptr[p++]), f1 = glc_u32_f32(cmd_ptr[p++]),
+                    f2 = glc_u32_f32(cmd_ptr[p++]), f3 = glc_u32_f32(cmd_ptr[p++]);
+            glUniform4f(loc, f0, f1, f2, f3);
+            break;
+        }
+        case GLC_UNI_MAT4: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLboolean tr = (GLboolean)(cmd_ptr[p++] != 0u);
+            GLfloat m[16];
+            memcpy(m, &cmd_ptr[p], sizeof m);
+            p += 16u;
+            glUniformMatrix4fv(loc, 1, tr, m);
+            break;
+        }
+        case GLC_UNI_2I: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++], v0 = (GLint)(int32_t)cmd_ptr[p++], v1 = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform2i(loc, v0, v1);
+            break;
+        }
+        case GLC_UNI_3I: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++], v0 = (GLint)(int32_t)cmd_ptr[p++],
+                  v1 = (GLint)(int32_t)cmd_ptr[p++], v2 = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform3i(loc, v0, v1, v2);
+            break;
+        }
+        case GLC_UNI_4I: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++], v0 = (GLint)(int32_t)cmd_ptr[p++],
+                  v1 = (GLint)(int32_t)cmd_ptr[p++], v2 = (GLint)(int32_t)cmd_ptr[p++], v3 = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform4i(loc, v0, v1, v2, v3);
+            break;
+        }
+        case GLC_UNI_1UI: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            glUniform1ui(loc, (GLuint)cmd_ptr[p++]);
+            break;
+        }
+        case GLC_UNI_2UI: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLuint u0 = (GLuint)cmd_ptr[p++], u1 = (GLuint)cmd_ptr[p++];
+            glUniform2ui(loc, u0, u1);
+            break;
+        }
+        case GLC_UNI_3UI: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLuint u0 = (GLuint)cmd_ptr[p++], u1 = (GLuint)cmd_ptr[p++], u2 = (GLuint)cmd_ptr[p++];
+            glUniform3ui(loc, u0, u1, u2);
+            break;
+        }
+        case GLC_UNI_4UI: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLuint u0 = (GLuint)cmd_ptr[p++], u1 = (GLuint)cmd_ptr[p++], u2 = (GLuint)cmd_ptr[p++], u3 = (GLuint)cmd_ptr[p++];
+            glUniform4ui(loc, u0, u1, u2, u3);
+            break;
+        }
+        case GLC_UNI_MAT2: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLboolean tr = (GLboolean)(cmd_ptr[p++] != 0u);
+            GLfloat m[4];
+            memcpy(m, &cmd_ptr[p], sizeof m);
+            p += 4u;
+            glUniformMatrix2fv(loc, 1, tr, m);
+            break;
+        }
+        case GLC_UNI_MAT3: {
+            GLint loc = (GLint)(int32_t)cmd_ptr[p++];
+            GLboolean tr = (GLboolean)(cmd_ptr[p++] != 0u);
+            GLfloat m[9];
+            memcpy(m, &cmd_ptr[p], sizeof m);
+            p += 9u;
+            glUniformMatrix3fv(loc, 1, tr, m);
+            break;
+        }
+        case GLC_BIND_VAO:
+            glBindVertexArray((GLuint)cmd_ptr[p++]);
+            break;
+        default:
+            return;
+        }
+    }
+}
+#endif
 void isaac_gl_flush_batch(void) {
     if (!g_cmd_n && !g_vstage_used) return;
     const uint32_t words = g_cmd_n;
@@ -438,8 +676,13 @@ void isaac_gl_flush_batch(void) {
     g_vstage_used = 0u;
     g_last_draw_pos = 0xffffffffu;
     g_last_op = 0u;
-    /* native C draw path */ (void)(g_vring.buf, vbase, g_vstage, vused, rebind, g_cmd, words);
+#ifdef ISAAC_WEB
+    isaac_gl_exec_batch_js(g_vring.buf, vbase, g_vstage, vused, rebind, g_cmd, words);
+#elif defined(ISAAC_NATIVE_GL)
+    isaac_gl_exec_batch_native(g_vring.buf, vbase, g_vstage, vused, rebind, g_cmd, words);
+#endif
     g_gl_bound_vao = g_bound_vao;
+    g_gl_bound_vbo = g_bound_vbo;
     ++g_batch_flushes;
     g_batch_cmds_exec += words;
 }
@@ -791,7 +1034,7 @@ static unsigned type_size(GLenum t) {
 
 void isaac_gl_reset_state(void) {
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     vao_unbind_gl_now();
     for (unsigned s = 0u; s < GL_VAO_CACHE_SLOTS; ++s) {
         if (g_vao_cache[s].vao) glDeleteVertexArrays(1, &g_vao_cache[s].vao);
@@ -824,7 +1067,7 @@ static void ensure_buffers(void) {
 static uint32_t ring_put(GLenum target, gl_ring *r, uint32_t initial,
                          const void *src, uint32_t bytes) {
     uint32_t need = (bytes + 15u) & ~15u;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     if (target == GL_ELEMENT_ARRAY_BUFFER) vao_unbind_gl_now();
 #endif
     if (target == GL_ARRAY_BUFFER) bind_array_buffer(r->buf);          /* round 107: only when it is not bound */
@@ -1121,7 +1364,7 @@ static uint32_t stage_attributes(uint32_t vertex_count, uint32_t shift_limit) {
     return 0;
 }
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
 static void sync_enables_batched(void) {
     if (attr_mode() < 1) return;
     for (unsigned i = 0; i < ISAAC_MAX_ATTRIBS; ++i) {
@@ -1491,7 +1734,7 @@ void isaac_gl_draw_elements(GLenum mode, GLsizei count, GLenum type,
     int ok = 0, quad = 0;
     uint32_t maxi = scan_indices(indices_va, count, type, quad_mode(), &quad, &ok);
     if (!ok) return;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     if (quad && try_batch_quad_draw(mode, count, type, maxi + 1u)) return;
     isaac_gl_flush_batch();
     vao_unbind_gl_now();
@@ -1537,7 +1780,7 @@ void isaac_gl_draw_elements(GLenum mode, GLsizei count, GLenum type,
 void isaac_gl_draw_arrays(GLenum mode, GLint first, GLsizei count) {
     if (count <= 0) return;
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     vao_unbind_gl_now();
 #endif
     ensure_buffers();
@@ -1553,7 +1796,7 @@ void isaac_gl_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count,
                                     GLsizei prims) {
     if (count <= 0 || prims <= 0) return;
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     vao_unbind_gl_now();
 #endif
     ensure_buffers();
@@ -1582,7 +1825,7 @@ void isaac_gl_report(void) {
     isaac_log("[isaac][gl] attribute state (ISAAC_GL_ATTR=%d): %u buffer binds and %u pointers skipped, %u pointers and "
               "%u enable/disable sent; %u draws on the still pointers, %u new bases",
               attr_mode(), g_skip_bind, g_skip_ptr, g_sent_ptr, g_sent_enable, g_seg_draws, g_seg_moves);
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE_GL)
     if (g_batch_queued || g_batch_flushes)
         isaac_log("[isaac][gl] WebGL2 cmd-buffer batch (ISAAC_GL_BATCH=%d): %u draws batched in %u flushes "
                   "(%u cmd words, %u peephole), %u bufferSubData skipped, %u drawElements merged",

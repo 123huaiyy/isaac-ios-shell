@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+from patch_lifted_v19720 import patch_sprite_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / "upstream" / "the-browsing-of-isaac"
 LIFT_SCRIPTS = UPSTREAM / "scripts" / "recomp" / "lift"
@@ -56,10 +58,10 @@ def build_starts_union() -> tuple[Path, Path, int]:
     ptrs = code_pointers(pe)
     ptr_targets = {t for slots in ptrs.values() for _, t in slots if tlo <= t < thi and t in valid_insns and not is_jtab(t)}
 
-    # 3. Orphan addr-escaped 16-byte-aligned functions preceded by int3 (orphan_starts.py logic)
-    size_map = dict(con.execute("SELECT va, size FROM insn"))
+    # 3. Orphan addr-escaped functions (including non-16-byte-aligned / post-ret /
+    #    virtual thunks missed when requiring preceded_by_int3 & (dst & 0xf) == 0).
     mn_map = dict(con.execute("SELECT va, mn FROM insn"))
-    ordered = sorted(size_map.keys())
+    ops_map = dict(con.execute("SELECT va, ops FROM insn"))
     extents = sorted(con.execute("SELECT start, end FROM func"))
     ext_lo = [a for a, _ in extents]
 
@@ -67,21 +69,31 @@ def build_starts_union() -> tuple[Path, Path, int]:
         i = bisect.bisect_right(ext_lo, va) - 1
         return i >= 0 and extents[i][0] < va < extents[i][1]
 
-    def preceded_by_int3(va: int) -> bool:
-        i = bisect.bisect_left(ordered, va) - 1
-        if i < 0:
-            return False
-        prev = ordered[i]
-        return prev + size_map[prev] == va and mn_map.get(prev) == "int3"
+    addr_refs: dict[int, list[tuple[int, str | None, str | None]]] = {}
+    for dst, src, mn, ops in con.execute(
+        "SELECT x.dst, x.src, i.mn, i.ops "
+        "FROM xref x LEFT JOIN insn i ON i.va = x.src "
+        "WHERE x.kind='addr' AND x.dst >= ? AND x.dst < ?",
+        (tlo, thi),
+    ):
+        addr_refs.setdefault(dst, []).append((src, mn, ops))
 
     orphans = set()
-    for (dst,) in con.execute("SELECT DISTINCT dst FROM xref WHERE kind='addr' AND dst >= ? AND dst < ?", (tlo, thi)):
-        if dst in valid_insns and (dst & 0xF) == 0 and not is_jtab(dst) and preceded_by_int3(dst) and not inside_func(dst):
-            orphans.add(dst)
+    for dst, refs in addr_refs.items():
+        if dst not in valid_insns or is_jtab(dst) or inside_func(dst):
+            continue
+        if any(0 < (dst - src) <= 16 and mn == "mov" and (ops or "").startswith("eax,") for src, mn, ops in refs):
+            continue
+        if 0x00b118a0 <= dst < 0x00b3a000 and (
+            mn_map.get(dst) == "nop" or (mn_map.get(dst) == "mov" and (ops_map.get(dst) or "").startswith("eax, 0x"))
+        ):
+            continue
+        orphans.add(dst)
 
-    # 4. Boot tables (entry, main, TLS, XI/XC) + RGON hooks
+    # 4. Boot tables (entry, main, TLS, XI/XC) + missed PE .reloc adjustors + RGON hooks
     boot = json.loads((WORK / "host" / "boot-tables.json").read_text(encoding="utf-8"))
     extra = {boot["entryVa"], boot["startup"]["scrtCommonMainSehVa"], boot["startup"]["mainVa"]}
+    extra.update({0x0041854b, 0x0062b7e0})
     extra.update(boot["tls"].get("callbacks", []))
     for tbl in boot["startup"]["initTermTables"]:
         extra.update(v for v in tbl["targets"] if v)
@@ -201,6 +213,7 @@ def main():
     if "--skip-lift" not in sys.argv:
         run_parallel_lift(starts_path, jobs)
     run_post_lift(cont_path, text_hi)
+    patch_sprite_paths(GU_DIR)
     stats_file = GU_DIR / "stats.json"
     if stats_file.exists():
         st = json.loads(stats_file.read_text(encoding="utf-8"))

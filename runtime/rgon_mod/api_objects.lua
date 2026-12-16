@@ -110,12 +110,12 @@ end)
 -- ColorParams, Entity:GetColorParams/SetColorParams, Entity:CopyStatusEffects
 ------------------------------------------------------------------------------
 -- Entity::_colorParams is std::vector<ColorParams> at +0x1ac (+0x1b0 end, +0x1b4 cap),
--- verified against Entity::SetColor (0x006b2fa0) and _Emplace_reallocate (0x006b8160).
+-- verified against Entity::SetColor (0x006b2fa0) and _Emplace_reallocate (0x006bf190).
 -- Each ColorParams record is 0x3c bytes:
 --   +0x00 i32 _priority, +0x04 ColorMod (44 bytes), +0x30 i32 _duration1 (Duration),
 --   +0x34 i32 _duration2 (Lifespan), +0x38 u8 _fadeout, +0x39 u8 _shared.
 do
-  local CP_VEC, CP_SIZE, CP_EMPLACE = 0x1ac, 0x3c, 0x006b8160
+  local CP_VEC, CP_SIZE, CP_EMPLACE = 0x1ac, 0x3c, 0x006bf190
   local CP, CP_MT = {}, {}
   CP_MT.__index = CP
   CP_MT.__type = "ColorParams"
@@ -271,7 +271,7 @@ do
       if kx ~= 0 or ky ~= 0 then wf32(dst + 0x308, kx) wf32(dst + 0x30c, ky) end
     end
     local dt = ri32(dst + 0x28)
-    if dt >= 10 and dt < 1000 and (call(0x006ae7a0, dst) & 0xff) ~= 0 then
+    if dt >= 10 and dt < 1000 and (call(0x006b56b0, dst) & 0xff) ~= 0 then
       local c1 = ri32(src + 0x238)
       if overwrite or c1 > ri32(dst + 0x238) then w32(dst + 0x238, c1 & 0xffffffff) end
     end
@@ -317,7 +317,7 @@ end
 ------------------------------------------------------------------------------
 -- WaterClipFlags (Entity and GridEntity)
 ------------------------------------------------------------------------------
--- Entity::GetWaterClipInfo (0x006b6ed0, __thiscall, ret 4) and GridEntity's
+-- Entity::GetWaterClipInfo (0x006bdd70, __thiscall, ret 4) and GridEntity's
 -- virtual GetWaterClipInfo (vtable + 0x18, base 0x00709f90, ret 4) both write
 -- WaterClipInfo { u32 bitFlags; float ... } to their out pointer. Overrides
 -- set by SetWaterClipFlags are held per object and cleared by ResetWaterClipFlags.
@@ -335,7 +335,7 @@ do
     if ov and ov.seed == self.InitSeed then return ov.flags end
     local b = buf()
     w32(b, 0) w32(b + 4, 0)
-    call(0x006b6ed0, a, b)
+    call(0x006bdd70, a, b)
     return r32(b)
   end)
   method("Entity", "SetWaterClipFlags", function(self, flags)

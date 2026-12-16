@@ -10,17 +10,17 @@
 --
 -- * a collectible: a hidden item wisp. The player keeps a count of item wisps
 --   per collectible, a std::map<int,int> at +0x1f80 (asm: HasCollectible
---   0x007706e0 looks the item up there at 0x00770b70..0x00770b9b and answers
+--   0x00778ad0 looks the item up there at 0x00770b70..0x00770b9b and answers
 --   true for a count > 0; GetCollectibleNum 0x00770ca0 reads it at
 --   0x00770ffd..0x0077100f; the constructor 0x00753da0 makes it at 0x00754721).
---   The game never adds to that map by hand: 0x007d7740 (thiscall, ecx = the
+--   The game never adds to that map by hand: 0x007dfdc0 (thiscall, ecx = the
 --   player, one stack word = an item wisp to count beside the room's or 0,
 --   `ret 4`) counts the room's familiars of variant 237 (ITEM_WISP) whose
 --   player (+0x410) is this one, that exist (+0x172, the byte Entity:Exists
 --   reads at 0x00417460) and are not flagged at +0x173, then for each id that
 --   appeared or changed ORs its cache flags in, adds the costume of a new id
 --   (AddCostume 0x007653c0, when ItemConfig +0xb2 AddCostumeOnPickup is set),
---   calls TriggerCollectibleRemoved 0x0078ff90 and RemoveCostume 0x00765a40 for
+--   calls TriggerCollectibleRemoved 0x00798bb0 and RemoveCostume 0x00765a40 for
 --   one that went, runs EvaluateItems 0x0076b7e0 and swaps the new map in. The
 --   game runs it when a wisp is spawned (0x00436d15) and when one dies
 --   (0x00612156), not when an entity is merely Remove()d -- so the layer runs
@@ -37,8 +37,8 @@
 --   was put and follows the player to the next room.
 -- * a trinket: the player's smelted-trinket counters (api_player.lua: +0x1748,
 --   { short count, short golden count } per trinket id), counted up and down
---   by what the layer added, with the game's TriggerTrinketAdded 0x007ad860 /
---   TriggerTrinketRemoved 0x007adb30 (the calls AddSmeltedTrinket and
+--   by what the layer added, with the game's TriggerTrinketAdded 0x007b6280 /
+--   TriggerTrinketRemoved 0x007b6520 (the calls AddSmeltedTrinket and
 --   TryRemoveSmeltedTrinket make) and an EvaluateItems. Measured: HasTrinket
 --   and GetTrinketMultiplier answer, and Cancer's tears apply.
 --
@@ -67,9 +67,9 @@ local unsupported = T.unsupported or function() end
 local listen = T.listen
 if not listen then log("api_innate: api_misc.lua did not load (no T.listen); innate items left out") return end
 
-local WISP_RECOUNT = 0x007d7740        -- asm, see above: thiscall(player, extra wisp or 0), ret 4
-local TRINKET_ADDED = 0x007ad860       -- thiscall(player, trinket, firstTime), as api_player.lua's AddSmeltedTrinket
-local TRINKET_REMOVED = 0x007adb30     -- thiscall(player, trinket), as api_player.lua's TryRemoveSmeltedTrinket
+local WISP_RECOUNT = 0x007dfdc0        -- asm, see above: thiscall(player, extra wisp or 0), ret 4
+local TRINKET_ADDED = 0x007b6280       -- thiscall(player, trinket, firstTime), as api_player.lua's AddSmeltedTrinket
+local TRINKET_REMOVED = 0x007b6520     -- thiscall(player, trinket), as api_player.lua's TryRemoveSmeltedTrinket
 local SMELTED = 0x1738 + 16            -- api_player.lua (lab_player.lua measured it)
 local GAME = 0x00c9a5f8                -- g_Game (asm: 0x007d7805)
 local ROOM, LIST, LIST_COUNT = 0x18300, 0x124c, 0x1254   -- Game -> Room*; the room's entity list (asm: 0x007d780c..0x007d7827)

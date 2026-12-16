@@ -739,6 +739,22 @@ GLFN(glBindRenderbuffer) {
     glBindRenderbuffer(target, name);
     RET0;
 }
+uint32_t isaac_glw_shadow_rb(int *ok_out) {
+    if (ok_out) *ok_out = gls_rb_ok;
+    return gls_rb;
+}
+void isaac_glw_note_rb(uint32_t rb) {
+    gls_rb = rb;
+    gls_rb_ok = 1;
+}
+uint32_t isaac_glw_shadow_fbo(int *ok_out) {
+    if (ok_out) *ok_out = gls_fbo_draw_ok;
+    return gls_fbo_draw;
+}
+void isaac_glw_note_draw_fbo(uint32_t fbo) {
+    gls_fbo_draw = fbo;
+    gls_fbo_draw_ok = 1;
+}
 GLFN(glBindTexture) {
     ENTER;
     isaac_glc_tex_bind(A(0), A(1));

@@ -151,9 +151,9 @@ method(P, "GetFlippedForm", function(self)
 end)
 
 -- EntityPlayer:IsCollectibleCostumeVisible(collectible, layer id or name) -> boolean
--- 0x0075d9c0, the one match of REPENTOGON's signature, and its body is the
+-- 0x00765bb0, the one match of REPENTOGON's signature, and its body is the
 -- declaration: `push [ebp+0xc]` (the layer), `push [ebp+8]` and a call on
--- the item config at [0x00c9fa0c]+0x2a404 (the collectible's entry), then
+-- the item config at [0x00c9b194]+0x2a404 (the collectible's entry), then
 -- `push eax; mov ecx, esi; call 0x0075d900` (the item form), `ret 8`.
 method(P, "IsCollectibleCostumeVisible", function(self, item, layer)
   item = int_arg(item, 1, "IsCollectibleCostumeVisible")
@@ -167,7 +167,7 @@ method(P, "IsCollectibleCostumeVisible", function(self, item, layer)
     id = int_arg(layer, 2, "IsCollectibleCostumeVisible")
     if id < 0 or id >= sprite:GetLayerCount() then error("Invalid layer ID " .. id, 2) end
   end
-  return (call(0x0075d9c0, this(self, "IsCollectibleCostumeVisible"), item & 0xffffffff, id) & 0xff) ~= 0
+  return (call(0x00765bb0, this(self, "IsCollectibleCostumeVisible"), item & 0xffffffff, id) & 0xff) ~= 0
 end)
 
 -- EntityPlayer:HasChanceRevive() -> the extra-lives count would end in "?"
@@ -453,7 +453,7 @@ end
 -- History::AddHistoryItem by its one signature match, `ret 4`, and its body
 -- gives the layout used here: a vector at +0 (begin) and +4 (end) of 0x1c-byte
 -- items, compared by the byte at +4 (a trinket) and the word at +8 (the id),
--- ordered by the word at +0 (the time). 0x00721c00 (RemoveHistoryItemByIndex,
+-- ordered by the word at +0 (the time). 0x007290c0 (RemoveHistoryItemByIndex,
 -- one match, `ret 4`) is the game's own removal.
 -- A HistoryItem handed to a mod is a copy: the vector moves when it grows.
 do
@@ -509,7 +509,7 @@ do
   function H:SearchTrinkets(ids) return list(self, true, ids) end
   function H:RemoveHistoryItemByIndex(index)
     index = int_arg(index, 1, "RemoveHistoryItemByIndex")
-    return (call(0x00721c00, at(self), index & 0xffffffff) & 0xff) ~= 0
+    return (call(0x007290c0, at(self), index & 0xffffffff) & 0xff) ~= 0
   end
   local HISTORY_MT = { __index = H, __name = "History", __type = "History",
     __eq = function(a, b) return B.ptr(a) == B.ptr(b) end }

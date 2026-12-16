@@ -61,7 +61,7 @@ static char g_lb_anchor_key;
 #define LB_UDMT_CACHE 64u
 #define LB_IX_CACHE   1024u
 #define LB_EC_CACHE   1024u
-#define LB_CLASSFLAG_VA 0x00c7f4b8u
+#define LB_CLASSFLAG_VA 0x00ca5570u /* v1.9.7.20.J514 (v17 was 0x00c7f4b8u) */
 
 enum {
     LB_IX_VAL    = 1,

@@ -148,41 +148,43 @@ local function gcall(cls, name, va, spec, ret, tail)
 end
 T.gcall = gcall
 
-gcall("Entity", "AddBleeding", 0x006ae420, "R;i", "void", { 0 })
-gcall("Entity", "AddBaited", 0x006b7560, "R;i", "void", { 0 })
-gcall("Entity", "AddBrimstoneMark", 0x006b78d0, "R;i", "void")
-gcall("Entity", "AddIce", 0x006b79d0, "R;i", "void")
-gcall("Entity", "AddWeakness", 0x006b77d0, "R;i", "void")
-gcall("Entity", "AddKnockback", 0x006b7a80, "R;V;i;b", "void")
-gcall("Entity", "CanDevolve", 0x006a8f80, "", "bool")
-gcall("Entity", "GetHitListIndex", 0x006b62b0, "", "uint")
-gcall("EntityNPC", "UpdateDirtColor", 0x006c04b0, "b", "void")
-gcall("EntityNPC", "TryForceTarget", 0x006b9910, "E;i", "bool")
-gcall("EntityTear", "MakeMultidimensionalCopy", 0x0067a190, "", "EntityTear", { 0 })
-gcall("Game", "AchievementUnlocksDisallowed", 0x00705080, "", "bool")
-gcall("GridEntity", "IsBreakableRock", 0x0070b2a0, "", "bool")
-gcall("GridEntityRock", "UpdateNeighbors", 0x0071aaf0, "", "void")
-gcall("Level", "HasAbandonedMineshaft", 0x0074efd0, "", "bool")
-gcall("Level", "CanSpawnDoorOutline", 0x0074cd70, "i;i", "bool")
-gcall("Room", "TriggerRestock", 0x00815800, "i;i", "void")
-gcall("Room", "SetPauseTimer", 0x007ea260, "i", "void")
-gcall("EntityPlayer", "AddActiveCharge", 0x007915a0, "i;i=0;b=true;b=false;b=false", "int")
-gcall("EntityPlayer", "EnableWeaponType", 0x00753980, "i;b", "void")
-gcall("EntityPlayer", "SetItemState", 0x0075ea20, "i", "void")
-gcall("EntityPlayer", "CanCrushRocks", 0x007c3380, "", "bool")
-gcall("EntityPlayer", "IsHologram", 0x007db700, "", "bool")
-gcall("EntityPlayer", "AddUrnSouls", 0x007d3480, "i", "void")
-gcall("EntityPlayer", "ClearQueueItem", 0x0075e190, "", "void")
-gcall("EntityPlayer", "GetGreedsGulletHearts", 0x007ce390, "", "int")
-gcall("EntityPlayer", "HasInstantDeathCurse", 0x007db6b0, "", "bool")
+gcall("Entity", "AddBleeding", 0x006b5330, "R;i", "void", { 0 })
+gcall("Entity", "AddBaited", 0x006be3f0, "R;i", "void", { 0 })
+gcall("Entity", "AddBrimstoneMark", 0x006be740, "R;i", "void")
+gcall("Entity", "AddIce", 0x006be830, "R;i", "void")
+gcall("Entity", "AddWeakness", 0x006be650, "R;i", "void")
+gcall("Entity", "AddKnockback", 0x006be8c0, "R;V;i;b", "void")
+gcall("Entity", "CanDevolve", 0x006afc10, "", "bool")
+gcall("Entity", "GetHitListIndex", 0x006bd150, "", "uint")
+gcall("EntityNPC", "UpdateDirtColor", 0x006c7c00, "b", "void")
+gcall("EntityNPC", "TryForceTarget", 0x006c0920, "E;i", "bool")
+gcall("EntityTear", "MakeMultidimensionalCopy", 0x00680f00, "", "EntityTear", { 0 })
+gcall("Game", "AchievementUnlocksDisallowed", 0x0070c0b0, "", "bool")
+gcall("GridEntity", "IsBreakableRock", 0x007123c0, "", "bool")
+gcall("GridEntityRock", "UpdateNeighbors", 0x00721ba0, "", "void")
+gcall("Level", "HasAbandonedMineshaft", 0x007569e0, "", "bool")
+gcall("Level", "CanSpawnDoorOutline", 0x00754da0, "i;i", "bool")
+gcall("Room", "TriggerRestock", 0x0081de90, "i;i", "void")
+method("Room", "SetPauseTimer", function(self, ticks)
+  w32(this(self, "SetPauseTimer") + 0x777c, int_arg(ticks, 1, "SetPauseTimer") & 0xffffffff)
+end)
+gcall("EntityPlayer", "AddActiveCharge", 0x0079a220, "i;i=0;b=true;b=false;b=false", "int")
+gcall("EntityPlayer", "EnableWeaponType", 0x0075ba20, "i;b", "void")
+gcall("EntityPlayer", "SetItemState", 0x00766c70, "i", "void")
+gcall("EntityPlayer", "CanCrushRocks", 0x007cbf20, "", "bool")
+gcall("EntityPlayer", "IsHologram", 0x007e3bc0, "", "bool")
+gcall("EntityPlayer", "AddUrnSouls", 0x007df1d0, "i", "void")
+gcall("EntityPlayer", "ClearQueueItem", 0x00766380, "", "void")
+gcall("EntityPlayer", "GetGreedsGulletHearts", 0x007d6f70, "", "int")
+gcall("EntityPlayer", "HasInstantDeathCurse", 0x007e3b70, "", "bool")
 
 -- the two static ones take no object
-method("Game", "IsGreedBoss", function() return (call(0x00983970, nil) & 0xff) ~= 0 end)
-method("Game", "IsGreedFinalBoss", function() return (call(0x009839b0, nil) & 0xff) ~= 0 end)
+method("Game", "IsGreedBoss", function() return (call(0x0099b0f0, nil) & 0xff) ~= 0 end)
+method("Game", "IsGreedFinalBoss", function() return (call(0x0099b130, nil) & 0xff) ~= 0 end)
 
 -- Room:RemoveGridEntityImmediate(gridIndex, pathTrail, keepDecoration)
 method("Room", "RemoveGridEntityImmediate", function(self, index, trail, keep)
-  call(0x0081e980, this(self, "RemoveGridEntityImmediate"), int_arg(index, 1, "RemoveGridEntityImmediate") & 0xffffffff,
+  call(0x00827440, this(self, "RemoveGridEntityImmediate"), int_arg(index, 1, "RemoveGridEntityImmediate") & 0xffffffff,
        int_arg(trail, 2, "RemoveGridEntityImmediate") & 0xffffffff, keep and 1 or 0)
 end)
 -- Room:GetGridIndexByTile(row, column) or ({row, column})
@@ -191,21 +193,21 @@ method("Room", "GetGridIndexByTile", function(self, row, column)
     if #row ~= 2 then error("bad argument #1 to 'GetGridIndexByTile' (expected table length of 2!)", 2) end
     row, column = row[1], row[2]
   end
-  return result("int", (call(0x00812e60, this(self, "GetGridIndexByTile"), int_arg(row, 1, "GetGridIndexByTile") & 0xffffffff,
+  return result("int", (call(0x0081b4f0, this(self, "GetGridIndexByTile"), int_arg(row, 1, "GetGridIndexByTile") & 0xffffffff,
                              int_arg(column, 2, "GetGridIndexByTile") & 0xffffffff)))
 end)
 -- EntityPlayer:RemovePocketItem(slot 0..3)
 method("EntityPlayer", "RemovePocketItem", function(self, slot)
   slot = int_arg(slot, 1, "RemovePocketItem")
   if slot < 0 or slot > 3 then error("bad argument #1 to 'RemovePocketItem' (Invalid slot ID " .. slot .. ")", 2) end
-  call(0x007a4850, this(self, "RemovePocketItem"), slot)
+  call(0x007ad670, this(self, "RemovePocketItem"), slot)
 end)
 -- EntityPlayer:GetGlyphOfBalanceDrop(variant = -1, subType = -1) -> { variant, subType }
 method("EntityPlayer", "GetGlyphOfBalanceDrop", function(self, variant, subtype)
   local buf = B.alloc(8)
   w32(buf, (variant == nil and -1 or int_arg(variant, 1, "GetGlyphOfBalanceDrop")) & 0xffffffff)
   w32(buf + 4, (subtype == nil and -1 or int_arg(subtype, 2, "GetGlyphOfBalanceDrop")) & 0xffffffff)
-  call(0x007d12c0, this(self, "GetGlyphOfBalanceDrop"), buf, buf + 4)
+  call(0x007d9ea0, this(self, "GetGlyphOfBalanceDrop"), buf, buf + 4)
   local out = { ri32(buf), ri32(buf + 4) }
   B.free(buf)
   return out
@@ -214,7 +216,7 @@ end)
 method("EntityPlayer", "ShootBlueCandle", function(self, dir)
   local p = type(dir) == "userdata" and ptr(dir) or 0
   if p == 0 then error("bad argument #1 to 'ShootBlueCandle' (Vector expected, got " .. type(dir) .. ")", 2) end
-  local e = wrap("Entity", (call(0x007c9350, this(self, "ShootBlueCandle"), p)))
+  local e = wrap("Entity", (call(0x007d1f00, this(self, "ShootBlueCandle"), p)))
   return e and e:ToEffect()
 end)
 
@@ -225,7 +227,7 @@ method("Entity", "GetNullOffset", function(self, name)
   local buf = B.alloc(#name + 1 + 8)
   for i = 1, #name do w8(buf + 8 + i - 1, name:byte(i)) end
   w8(buf + 8 + #name, 0)
-  call(0x006b6af0, this(self, "GetNullOffset"), buf, buf + 8)
+  call(0x006bd990, this(self, "GetNullOffset"), buf, buf + 8)
   local v = Vector(rf32(buf), rf32(buf + 4))
   B.free(buf)
   return v
@@ -241,15 +243,15 @@ local function poof(name, va)
     return wrap("EntityEffect", (call(va, { ecx = a, xmm2 = type(scale) == "number" and scale or 1.0 }, ptr(pos), ptr(color))))
   end)
 end
-poof("MakeBloodPoof", 0x006b66c0)
-poof("MakeGroundPoof", 0x006b6550)
+poof("MakeBloodPoof", 0x006bd560)
+poof("MakeGroundPoof", 0x006bd3f0)
 
 -- Entity:ForceCollide(other, low) -> boolean: run the collision of the two now
 --   static bool Entity::ForceCollide(Entity* in ecx, Entity* in edx, bool low), the caller's stack (asm: plain ret)
 method("Entity", "ForceCollide", function(self, other, low)
   local a, b = this(self, "ForceCollide"), type(other) == "userdata" and ptr(other) or 0
   if b == 0 then error("bad argument #1 to 'ForceCollide' (Entity expected, got " .. type(other) .. ")", 2) end
-  return (call(0x006b2f50, { ecx = a, edx = b }, bool_arg(low, 2, "ForceCollide") and 1 or 0) & 0xff) ~= 0
+  return (call(0x006b9e50, { ecx = a, edx = b }, bool_arg(low, 2, "ForceCollide") and 1 or 0) & 0xff) ~= 0
 end)
 
 ------------------------------------------------------------------------------
@@ -287,9 +289,9 @@ end)
 --   Manager + 0x4b2a8: the sprite the game loads "gfx/ui/cursor.anm2" into at start-up
 --   (asm, 0x009528e4: lea ecx, [manager + 0x4b2a8]; call ANM2::Load)
 T.static(Isaac, "Isaac", "GetCursorSprite", function()
-  local manager = r32(0x00c9fa0c)
+  local manager = r32(0x00c9b194)
   if manager == 0 then return nil end
-  return wrap("Sprite", manager + 0x4b2a8)
+  return wrap("Sprite", manager + 0x4b578)
 end)
 
 -- ProjectileParams.Damage: the damage of the projectiles fired with these parameters.
@@ -309,7 +311,7 @@ end
 -- Room water, Game:IsErased, EntityFamiliar:GetMultiplier, Pickup velocity
 ------------------------------------------------------------------------------
 -- Room::_waterAmount at 0x7240 (f32, asm: 0x008208c0, 0x007f352b)
-field("Room", "GetWaterAmount", "SetWaterAmount", 0x7240, "f32")
+field("Room", "GetWaterAmount", "SetWaterAmount", 0x7258, "f32")
 
 -- Game:IsErased(entityOrType, variant = -1, subtype = -1) -> boolean
 -- Game::_erasedEntities is std::vector<EntityId> at 0x6774c (+0x67750 end,
@@ -326,7 +328,7 @@ method("Game", "IsErased", function(self, target, variant, subtype)
     ev = variant == nil and -1 or int_arg(variant, 2, "IsErased")
     es = subtype == nil and -1 or int_arg(subtype, 3, "IsErased")
   end
-  local first, last = r32(a + 0x6774c), r32(a + 0x67750)
+  local first, last = r32(a + 0x67e3c), r32(a + 0x67e40)
   if first == 0 or last <= first or (last - first) % 12 ~= 0 or last - first > 12 * 4096 then
     return false
   end
@@ -356,33 +358,33 @@ do
     local tags = cfg ~= 0 and r32(cfg + 0xd8) or 0
     local variant = ri32(a + 0x2c)
     local mult = 1.0
-    if (call(0x007706e0, player, 0xf7, 0) & 0xff) ~= 0 and variant ~= 0x2b and variant ~= 0x49 then
+    if (call(0x00778ad0, player, 0xf7, 0) & 0xff) ~= 0 and variant ~= 0x2b and variant ~= 0x49 then
       mult = 2.0
     else
-      local hive = (call(0x007706e0, player, 0xf8, 0) & 0xff) ~= 0
-        or (call(0x009305f0, player + 0x1508, 0xf8) & 0xff) ~= 0
+      local hive = (call(0x00778ad0, player, 0xf8, 0) & 0xff) ~= 0
+        or (call(0x00945b90, player + 0x1508, 0xf8) & 0xff) ~= 0
       if hive and ((tags & 3) ~= 0 or variant == 0xe7) then mult = 2.0 end
     end
     local bonus = false
-    if ri32(player + 0x2ef8) == 0x59 then
-      if r8(player + 0x2ef0) ~= 0 then
+    if ri32(player + 0x2f24) == 0x59 then
+      if r8(player + 0x2f1c) ~= 0 then
         bonus = true
       else
-        bonus = s32((call(0x007cb6e0, player, 0x59))) > 1
+        bonus = s32((call(0x007d42c0, player, 0x59))) > 1
       end
     else
-      bonus = s32((call(0x007cb6e0, player, 0x59))) > 0
+      bonus = s32((call(0x007d42c0, player, 0x59))) > 0
     end
     if bonus then
-      mult = mult + s32((call(0x007cb6e0, player, 0x59))) * 0.25
+      mult = mult + s32((call(0x007d42c0, player, 0x59))) * 0.25
     end
-    local ptype = ri32(player + 0x13c0)
+    local ptype = ri32(player + 0x13c4)
     if ptype == 0x24 then mult = mult * 0.75 end
     if r8(player + 0x172) ~= 0 and (ptype == 0x1d or ptype == 0x26) then
       local twin = r32(player + 0x1e68)
       if twin ~= 0 and twin ~= player then
-        local ti = ri32(twin + 0x161c)
-        if ti ~= -1 and ti < ri32(player + 0x161c) then mult = mult * 0.25 end
+        local ti = ri32(twin + 0x1620)
+        if ti ~= -1 and ti < ri32(player + 0x1620) then mult = mult * 0.25 end
       end
     end
     return mult
@@ -390,7 +392,7 @@ do
 end
 
 -- EntityPickup.GetRandomPickupVelocity(position, rng = nil, velocityType = 0) -> Vector
--- Calls this build's Isaac::GetRandomPickupVelocity (0x006ee440: ecx = out Vector*,
+-- Calls this build's Isaac::GetRandomPickupVelocity (0x006f4e30: ecx = out Vector*,
 -- edx = pos Vector*, [esp+4] = velocityType, [esp+8] = RNG* or 0; plain ret).
 do
   local pv_buf
@@ -413,7 +415,7 @@ do
     if not pv_buf then pv_buf = B.alloc(16) end
     w32(pv_buf, 0) w32(pv_buf + 4, 0)
     wf32(pv_buf + 8, pos.X) wf32(pv_buf + 12, pos.Y)
-    call(0x006ee440, { ecx = pv_buf, edx = pv_buf + 8 }, vt, rng_ptr)
+    call(0x006f4e30, { ecx = pv_buf, edx = pv_buf + 8 }, vt, rng_ptr)
     return Vector(rf32(pv_buf), rf32(pv_buf + 4))
   end
   if type(EntityPickup) == "table" then

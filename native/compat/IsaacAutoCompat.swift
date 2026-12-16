@@ -70,6 +70,7 @@ public struct IsaacCompatReport: Codable {
 
 public final class IsaacAutoCompatEngine {
     public static let shared = IsaacAutoCompatEngine()
+    private let mutationLock = NSLock()
 
     private init() {}
 
@@ -104,65 +105,61 @@ public final class IsaacAutoCompatEngine {
     // MARK: - Crash Sentinel Lifecycle
 
     public func markBootHealthy(documentsURL: URL) {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         try? FileManager.default.removeItem(at: sentinelURL(documentsURL: documentsURL))
     }
 
     private func inspectAndHandlePreviousCrash(documentsURL: URL) -> (String?, String?) {
         let fm = FileManager.default
         let sURL = sentinelURL(documentsURL: documentsURL)
-        guard fm.fileExists(atPath: sURL.path),
-              let data = try? Data(contentsOf: sURL),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let activeMods = obj["activeMods"] as? [String],
-              !activeMods.isEmpty else {
-            return (nil, nil)
-        }
+        guard let data = try? Data(contentsOf: sURL) else { return (nil, nil) }
         try? fm.removeItem(at: sURL)
+        let logDir = logsDirURL(documentsURL: documentsURL)
+        let crashFile = logDir.appendingPathComponent("last_crash.txt")
+        guard
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let startedAt = obj["startedAt"] as? Double,
+              let date = (try? crashFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+              date.timeIntervalSince1970 >= startedAt,
+              let activeMods = obj["activeMods"] as? [String],
+              !activeMods.isEmpty else { return (nil, nil) }
 
-        // Inspect log.txt for last executed Lua script / error stack
         let logCandidates = [
-            logsDirURL(documentsURL: documentsURL).appendingPathComponent("log.txt"),
+            logDir.appendingPathComponent("ios_boot.log"),
+            logDir.appendingPathComponent("log.txt"),
             isaacRootURL(documentsURL: documentsURL).appendingPathComponent("log.txt"),
         ]
-        var culprit: String? = nil
-        var reason = "上次启动在加载 Mod 时异常退出，已自动隔离以保护游戏启动"
-
         for logURL in logCandidates {
-            guard let logStr = try? String(contentsOf: logURL, encoding: .utf8) else { continue }
-            let lines = logStr.components(separatedBy: .newlines).reversed()
+            guard let modified = (try? logURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                  modified.timeIntervalSince1970 >= startedAt,
+                  let handle = try? FileHandle(forReadingFrom: logURL) else { continue }
+            defer { try? handle.close() }
+            guard let end = try? handle.seekToEnd(),
+                  (try? handle.seek(toOffset: end > 65536 ? end - 65536 : 0)) != nil,
+                  let bytes = try? handle.readToEnd() else { continue }
+            let lines = String(decoding: bytes, as: UTF8.self).components(separatedBy: .newlines).reversed()
             for line in lines.prefix(120) {
-                if let m = extractModFolderFromLogLine(line, candidates: activeMods) {
-                    culprit = m
-                    reason = "日志定位崩溃点：\(line.trimmingCharacters(in: .whitespaces).prefix(140))"
-                    break
-                }
+                guard let culprit = extractModFolderFromLogLine(line, candidates: activeMods) else { continue }
+                let disableFile = modsDirURL(documentsURL: documentsURL)
+                    .appendingPathComponent(culprit, isDirectory: true).appendingPathComponent("disable.it")
+                guard (try? Data().write(to: disableFile, options: .atomic)) != nil else { return (nil, nil) }
+                let reason = "上次启动的 Lua 错误：\(line.trimmingCharacters(in: .whitespaces).prefix(140))"
+                recordQuarantine(documentsURL: documentsURL, folder: culprit, reason: reason)
+                return (culprit, reason)
             }
-            if culprit != nil { break }
         }
-
-        // Fallback: isolate most recently modified non-core enabled mod
-        if culprit == nil {
-            let nonCore = activeMods.filter { $0.lowercased() != "repentogon" }
-            culprit = nonCore.last
-        }
-
-        if let bad = culprit {
-            let badDir = modsDirURL(documentsURL: documentsURL).appendingPathComponent(bad, isDirectory: true)
-            let disableFile = badDir.appendingPathComponent("disable.it")
-            try? Data().write(to: disableFile)
-            recordQuarantine(documentsURL: documentsURL, folder: bad, reason: reason)
-        }
-        return (culprit, reason)
+        return (nil, nil)
     }
 
     private func extractModFolderFromLogLine(_ line: String, candidates: [String]) -> String? {
-        let lower = line.lowercased()
-        guard lower.contains("mods/") || lower.contains("mods\\") || lower.contains("error") || lower.contains("lua") else {
+        let lower = line.lowercased().replacingOccurrences(of: "\\", with: "/")
+        guard lower.contains("error") || lower.contains("[err]") || lower.contains("panic") || lower.contains("mod load failed") else {
             return nil
         }
         for folder in candidates where folder.lowercased() != "repentogon" {
             let fLow = folder.lowercased()
-            if lower.contains("mods/\(fLow)/") || lower.contains("mods\\\(fLow)\\") || lower.contains("/\(fLow)/main.lua") {
+            if lower.contains("mods/\(fLow)/") {
                 return folder
             }
         }
@@ -186,6 +183,8 @@ public final class IsaacAutoCompatEngine {
     }
 
     public func clearQuarantine(documentsURL: URL, folder: String) {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         var map = loadQuarantineMap(documentsURL: documentsURL)
         map.removeValue(forKey: folder)
         if let out = try? JSONEncoder().encode(map) {
@@ -198,6 +197,8 @@ public final class IsaacAutoCompatEngine {
     }
 
     public func setModEnabled(documentsURL: URL, folder: String, enabled: Bool) {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let disableFile = modsDirURL(documentsURL: documentsURL)
             .appendingPathComponent(folder, isDirectory: true)
             .appendingPathComponent("disable.it")
@@ -214,7 +215,10 @@ public final class IsaacAutoCompatEngine {
 
     // MARK: - Main Boot & On-Demand Auto-Repair Entrypoint
 
-    public func prepareModsForBoot(documentsURL: URL, writeBootSentinel: Bool = true) -> IsaacCompatReport {
+    public func prepareModsForBoot(documentsURL: URL, writeBootSentinel: Bool = true,
+                                   recoverPreviousCrash: Bool = false) -> IsaacCompatReport {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let fm = FileManager.default
         let rootDir = isaacRootURL(documentsURL: documentsURL)
         let modsDir = modsDirURL(documentsURL: documentsURL)
@@ -222,7 +226,8 @@ public final class IsaacAutoCompatEngine {
         try? fm.createDirectory(at: savesDirURL(documentsURL: documentsURL), withIntermediateDirectories: true)
         try? fm.createDirectory(at: logsDirURL(documentsURL: documentsURL), withIntermediateDirectories: true)
 
-        let (crashCulprit, crashReason) = inspectAndHandlePreviousCrash(documentsURL: documentsURL)
+        let (crashCulprit, crashReason) = recoverPreviousCrash
+            ? inspectAndHandlePreviousCrash(documentsURL: documentsURL) : (nil, nil)
         let quarantineMap = loadQuarantineMap(documentsURL: documentsURL)
 
         let rawItems = (try? fm.contentsOfDirectory(at: modsDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
@@ -275,7 +280,7 @@ public final class IsaacAutoCompatEngine {
         if writeBootSentinel {
             let active = diagnostics.filter { $0.enabled }.map { $0.folderName }
             let payload: [String: Any] = [
-                "startedAt": Int64(Date().timeIntervalSince1970),
+                "startedAt": Date().timeIntervalSince1970,
                 "activeMods": active,
             ]
             if let sData = try? JSONSerialization.data(withJSONObject: payload) {

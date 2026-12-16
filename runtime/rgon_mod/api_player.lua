@@ -47,7 +47,7 @@ end
 -- +4: Entity_Player::_heldEntity at 0x1410 (REPENTOGON's 0x140c + 4; verified in
 -- TryHoldEntity 0x007d217c and ThrowHeldEntity 0x007d247d)
 method(P, "GetHeldEntity", function(self)
-  return wrap("Entity", r32(this(self, "GetHeldEntity") + 0x1410))
+  return wrap("Entity", r32(this(self, "GetHeldEntity") + 0x1414))
 end)
 -- +8
 field(P, "GetDonateLuck", "SetDonateLuck", 0x1530 + 8, "i32")
@@ -126,7 +126,7 @@ do
 
   -- EntityPlayer:AddSmeltedTrinket(trinket, firstTime = true) -> boolean
   -- As REPENTOGON: MC_PRE_ADD_TRINKET may refuse or replace it, the count goes
-  -- up, the game's own TriggerTrinketAdded runs (0x007ad860) and the trinket's
+  -- up, the game's own TriggerTrinketAdded runs (0x007b6280) and the trinket's
   -- costume is put on. Not done here: the entry in the item history HUD.
   method(P, "AddSmeltedTrinket", function(self, trinket, first_time)
     trinket = int(trinket, 1, "AddSmeltedTrinket")
@@ -147,14 +147,14 @@ do
     if id <= 0 or id >= count then return false end
     local at = first + 4 * id + ((trinket & GOLDEN) ~= 0 and 2 or 0)
     w16(at, (r16(at) + 1) & 0xffff)
-    call(0x007ad860, ptr(self), trinket & 0xffffffff, first_time and 1 or 0)
+    call(0x007b6280, ptr(self), trinket & 0xffffffff, first_time and 1 or 0)
     local item = config:GetTrinket(id)
     if item and item.AddCostumeOnPickup then self:AddCostume(item, false) end
     return true
   end)
 
   -- EntityPlayer:TryRemoveSmeltedTrinket(trinket): one fewer of it, when there is one; the game's own
-  -- TriggerTrinketRemoved (0x007adb30) follows
+  -- TriggerTrinketRemoved (0x007b6520) follows
   method(P, "TryRemoveSmeltedTrinket", function(self, trinket)
     trinket = int(trinket, 1, "TryRemoveSmeltedTrinket")
     local first, count = vector(self, "TryRemoveSmeltedTrinket")
@@ -164,9 +164,9 @@ do
     local n = r16(at)
     if n == 0 then return end
     w16(at, n - 1)
-    call(0x007adb30, ptr(self), trinket & 0xffffffff)
+    call(0x007b6520, ptr(self), trinket & 0xffffffff)
   end)
 end
 
--- EntityPlayer:HasGoldenTrinket(trinket) -> boolean (0x00771620, a signature that matches once; ret 4)
-if T.gcall then T.gcall(P, "HasGoldenTrinket", 0x00771620, "i", "bool") end
+-- EntityPlayer:HasGoldenTrinket(trinket) -> boolean (0x007799b0, a signature that matches once; ret 4)
+if T.gcall then T.gcall(P, "HasGoldenTrinket", 0x007799b0, "i", "bool") end

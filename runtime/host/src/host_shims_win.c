@@ -1084,26 +1084,44 @@ int isaac_input_pad_edge(const uint32_t w[8]) {
 
 
 #define ISAAC_KBD_KEYS           0x15du
+#ifndef ISAAC_KBD_CUR_OFF
+#define ISAAC_KBD_CUR_OFF        0u
+#endif
+#ifndef ISAAC_KBD_PREV_OFF
+#define ISAAC_KBD_PREV_OFF       0u
+#endif
+#ifndef ISAAC_KBD_NUM_KEYS
+#define ISAAC_KBD_NUM_KEYS       ISAAC_KBD_KEYS
+#endif
 /* any local device holding a trigger now: 1 keyboard, 2 gamepad, 0 none */
 int isaac_input_edge_now(void) {
     uint32_t b = isaac_r32(ISAAC_INPUT_MANAGER_VA + 8u), e = isaac_r32(ISAAC_INPUT_MANAGER_VA + 0xcu);
     if (!b || e <= b || ((e - b) & 7u) || e - b > 32u * 8u || !isaac_is_guest_va(b) || !isaac_is_guest_va(e - 1u)) return 0;
-    int kbd = 0;
+    int kbd_edge = 0;
     for (uint32_t p = b; p < e; p += 8u) {
         uint32_t obj = isaac_r32(p);
         if (!obj || !isaac_is_guest_va(obj) || !isaac_is_guest_va(obj + 0x3fu)) continue;
         uint32_t vt = isaac_r32(obj);
-        if (vt == ISAAC_KBD_VTABLE_VA) kbd = 1;
-        else if (vt == ISAAC_PAD_VTABLE_VA) {
+        if (vt == ISAAC_KBD_VTABLE_VA) {
+            if (!kbd_edge) {
+                uint32_t cur_va = ISAAC_KBD_CURRENT_VA ? ISAAC_KBD_CURRENT_VA
+                                : (ISAAC_KBD_CUR_OFF ? obj + ISAAC_KBD_CUR_OFF : 0u);
+                uint32_t prev_va = ISAAC_KBD_PREVIOUS_VA ? ISAAC_KBD_PREVIOUS_VA
+                                 : (ISAAC_KBD_PREV_OFF ? obj + ISAAC_KBD_PREV_OFF : 0u);
+                if (cur_va && prev_va
+                    && isaac_is_guest_va(cur_va) && isaac_is_guest_va(cur_va + ISAAC_KBD_NUM_KEYS - 1u)
+                    && isaac_is_guest_va(prev_va) && isaac_is_guest_va(prev_va + ISAAC_KBD_NUM_KEYS - 1u)
+                    && isaac_input_keyboard_edge((const uint8_t *)isaac_g(cur_va),
+                                                 (const uint8_t *)isaac_g(prev_va), ISAAC_KBD_NUM_KEYS))
+                    kbd_edge = 1;
+            }
+        } else if (vt == ISAAC_PAD_VTABLE_VA) {
             uint32_t w[8];
             for (int i = 0; i < 8; ++i) w[i] = isaac_r32(obj + 0x20u + 4u * (uint32_t)i);
             if (isaac_input_pad_edge(w)) return 2;
         }
     }
-    if (kbd && isaac_input_keyboard_edge((const uint8_t *)isaac_g(ISAAC_KBD_CURRENT_VA),
-                                         (const uint8_t *)isaac_g(ISAAC_KBD_PREVIOUS_VA), ISAAC_KBD_KEYS))
-        return 1;
-    return 0;
+    return kbd_edge;
 }
 uint32_t isaac_render_gate_kept(void) { return g_rg_kept; }
 int isaac_render_gate_decide_input(double now_ms, int have_game, uint32_t game_ticks, int input_edge);

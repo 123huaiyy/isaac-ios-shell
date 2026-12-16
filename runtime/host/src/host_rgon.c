@@ -34,6 +34,7 @@
  * ISAAC_RGON=0 turns the boot off outright. */
 
 #include "isaac_host.h"
+#include "isaac_mod_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,7 +97,7 @@ static char g_boot_key;
 static uint32_t addr_arg(lua_State *L, int i, uint32_t n) {
     const uint32_t a = (uint32_t)luaL_checkinteger(L, i);
     if (a < 0x1000u || !isaac_is_guest_va(a) || a + n < a || !isaac_is_guest_va(a + n - 1u))
-        luaL_error(L, "rgon: 0x%08x (+%d) is not guest memory", (int)a, (int)n);
+        luaL_error(L, "rgon: %p (+%d) is not guest memory", (void *)(uintptr_t)a, (int)n);
     return a;
 }
 
@@ -164,7 +165,7 @@ static int l_stdstr(lua_State *L) {
     const uint32_t n = isaac_r32(a + 16u), cap = isaac_r32(a + 20u);
     const uint32_t p = cap >= 16u ? isaac_r32(a) : a;
     if (n > (1u << 20) || n > cap || p < 0x1000u || !isaac_is_guest_va(p) || !isaac_is_guest_va(p + n))
-        return luaL_error(L, "rgon: 0x%08x is not a std::string", (int)a);
+        return luaL_error(L, "rgon: %p is not a std::string", (void *)(uintptr_t)a);
     lua_pushlstring(L, (const char *)isaac_g(p), n);
     return 1;
 }
@@ -205,7 +206,7 @@ static uint32_t reg_field(lua_State *L, int t, const char *name) {
 }
 static int l_call(lua_State *L) {
     const uint32_t va = (uint32_t)luaL_checkinteger(L, 1);
-    if (!isaac_in_image(va)) return luaL_error(L, "rgon: call to 0x%08x, which is not in the image", (int)va);
+    if (!isaac_in_image(va)) return luaL_error(L, "rgon: call to %p, which is not in the image", (void *)(uintptr_t)va);
     CpuState cpu;
     rgon_cpu_init_fast(&cpu);
     if (lua_istable(L, 2)) {
@@ -479,12 +480,11 @@ static int gate_index(lua_State *L) {
             }
             lua_Debug ar;
             if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) && ar.source) {
-                const char *m = strstr(ar.source, "mods/");
-                const char *e = m ? strchr(m + 5, '/') : NULL;
-                if (e && e - (m + 5) < 120) {
+                size_t dn = 0;
+                const char *folder = isaac_mod_folder(ar.source, &dn);
+                if (folder && dn < 120) {
                     char dir[128];
-                    size_t dn = (size_t)(e - (m + 5));
-                    for (size_t i = 0; i < dn; ++i) { char c = m[5 + i]; dir[i] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+                    for (size_t i = 0; i < dn; ++i) dir[i] = isaac_ascii_lower(folder[i]);
                     dir[dn] = 0;
                     lua_getfield(L, lua_upvalueindex(2), dir);
                     if (lua_toboolean(L, -1)) {
@@ -624,7 +624,7 @@ static int rgon_panic(lua_State *L) {
 
 void isaac_rgon_before_chunk(lua_State *L, const char *chunkname) {
     if (!g_hooks_inited) { g_hooks_inited = 1; hooks_reset(NULL); }
-    if (!L || !chunkname || !strstr(chunkname, "mods/")) return;
+    if (!L || !isaac_mod_folder(chunkname, NULL)) return;
     lua_pushlightuserdata(L, &g_boot_key);
     lua_rawget(L, LUA_REGISTRYINDEX);
     const int done = !lua_isnil(L, -1);
@@ -637,6 +637,7 @@ void isaac_rgon_before_chunk(lua_State *L, const char *chunkname) {
         const char *e = getenv("ISAAC_RGON");
         if (e && *e == '0') return;
     }
+    if (isaac_fs_peek(RGON_DIR "disable.it", NULL)) return;
     uint32_t n = 0;
     const uint8_t *src = isaac_fs_peek(RGON_DIR "rgon.lua", &n);
     if (!src) return;                     /* the layer's mod is not installed, or is off */

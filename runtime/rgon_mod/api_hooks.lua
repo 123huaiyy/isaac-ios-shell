@@ -227,7 +227,7 @@ end
 ------------------------------------------------------------------------------
 -- MC_POST_MODS_LOADED (1210): every mod's main.lua has run
 ------------------------------------------------------------------------------
--- ModManager::LoadConfigs 0x008f30d0 runs them (asm: it calls the script runner
+-- ModManager::LoadConfigs 0x008fe890 runs them (asm: it calls the script runner
 -- 0x0086e6c0 once per mod, at 0x008f4654)
 -- Round 112: always armed (T.ALWAYS): every mod's content is in the game's
 -- tables from here on, so the fields a mod's named achievements decide are found
@@ -763,7 +763,7 @@ end)
 -- character is unlocked, the other way round when not, and then clears the
 -- menu's IsCharacterUnlocked ([this+5]). Here the same is done right after
 -- UpdateRotations, every menu frame, for the selected entry: id [this+0x10] from
--- 0x12 up is entry id-0x12 of the mod character map (0x00c79884, {normal,
+-- 0x12 up is entry id-0x12 of the mod character map (0x00c9f0dc, {normal,
 -- tainted} pairs), the tainted one while the tainted page is shown ([this+0xdb4]
 -- != 0) -- the page render's own reading, 0x0094bc41..0x0094bc58.
 local w8 = B.w8
@@ -788,7 +788,7 @@ local function layer_states(spr)
   return c
 end
 T.menu_layer_states = layer_states
-local MOD_MAP, MOD_MAP_END = 0x00c79884, 0x00c79888
+local MOD_MAP, MOD_MAP_END = 0x00c9f0dc, 0x00c9f0e0
 local function menu_page(menu)
   local sel = ri32(menu + 0x10)
   if sel < 0x12 then return nil end
@@ -829,9 +829,9 @@ end)
 -- log, and the call goes on as if nobody listened.
 local r16, call, alloc, free = B.r16, B.call, B.alloc, B.free
 local VTABLE = {
-  Entity = 0x00b6730c, EntityPlayer = 0x00b6bdd0, EntityNPC = 0x00b67468, EntityPickup = 0x00b67f24,
-  EntityTear = 0x00b64eac, EntityFamiliar = 0x00b6491c, EntityEffect = 0x00b63bdc, EntityBomb = 0x00b670f4,
-  EntityLaser = 0x00b7cd40, EntityKnife = 0x00b7cb4c, EntityProjectile = 0x00b64990, Slot = 0x00b64c50,
+  Entity = 0x00b8b678, EntityPlayer = 0x00b901e0, EntityNPC = 0x00b8bb50, EntityPickup = 0x00b8bd08,
+  EntityTear = 0x00b891fc, EntityFamiliar = 0x00b88c34, EntityEffect = 0x00b87efc, EntityBomb = 0x00b8b45c,
+  EntityLaser = 0x00ba1564, EntityKnife = 0x00ba1370, EntityProjectile = 0x00b88ca0, Slot = 0x00b88f80,
 }
 local ANY_ENTITY = {}
 for _, v in pairs(VTABLE) do ANY_ENTITY[v] = true end
@@ -919,12 +919,12 @@ local function is_vector(v) return type(v) == "userdata" and pcall(function() re
 local function is_bitset(v) return type(v) == "userdata" and pcall(function() return v.l | v.h end) end
 
 -- MC_POST_TRIGGER_COLLECTIBLE_REMOVED (1095): (player, item, removeFromPlayerForm, wispOrInnate), param = item
---   Entity_Player::TriggerCollectibleRemoved(item) 0x0078ff90, ret 4 (slot 80), after it.
+--   Entity_Player::TriggerCollectibleRemoved(item) 0x00798bb0, ret 4 (slot 80), after it.
 --   Who called tells the two flags, as REPENTOGON's two patches do: from RemoveCollectible (return address
---   0x0078fc45) removeFromPlayerForm is RemoveCollectible's fourth argument, kept while it runs (slot 60,
---   ret 0x10); from RecomputeWispCollectibles (0x007d7b5f) it is a wisp's item; from anywhere else neither.
+--   0x00798860) removeFromPlayerForm is RemoveCollectible's fourth argument, kept while it runs (slot 60,
+--   ret 0x10); from RecomputeWispCollectibles (0x007e01da) it is a wisp's item; from anywhere else neither.
 do
-  local FROM_REMOVE, FROM_WISPS = 0x0078fc45, 0x007d7b5f
+  local FROM_REMOVE, FROM_WISPS = 0x00798860, 0x007e01da
   local removing = {}
   local id = M.MC_POST_TRIGGER_COLLECTIBLE_REMOVED
   if id then
@@ -946,7 +946,7 @@ do
   end
 end
 
--- MC_PRE_ROOM_EXIT (1043): (player, newLevel), before Entity_Player::TriggerRoomExit(bool) 0x007a6680, ret 4
+-- MC_PRE_ROOM_EXIT (1043): (player, newLevel), before Entity_Player::TriggerRoomExit(bool) 0x007af040, ret 4
 --   (slot 81). Game::ChangeRoom calls it for each player with 0; 0x009bd150 with 1.
 if M.MC_PRE_ROOM_EXIT then
   on("Entity_Player::TriggerRoomExit", { M.MC_PRE_ROOM_EXIT }, function(self, esp)
@@ -956,7 +956,7 @@ if M.MC_PRE_ROOM_EXIT then
 end
 
 -- MC_PLAYER_INIT_POST_LEVEL_INIT_STATS (1042): (player), param = player type, after
---   Entity_Player::InitPostLevelInitStats() 0x007bc740 (slot 82): the character's starting cards, pills,
+--   Entity_Player::InitPostLevelInitStats() 0x007c52c0 (slot 82): the character's starting cards, pills,
 --   trinkets and pocket item have been given.
 if M.MC_PLAYER_INIT_POST_LEVEL_INIT_STATS then
   on("Entity_Player::InitPostLevelInitStats", { M.MC_PLAYER_INIT_POST_LEVEL_INIT_STATS }, nil, function(self)
@@ -967,7 +967,7 @@ end
 
 -- MC_PRE_PLAYERHUD_RENDER_ACTIVE_ITEM (1119) / MC_POST_ (1079):
 --   (player, slot, offset, alpha, scale, chargeBarOffset), param = the item in that slot
---   PlayerHUD::RenderActiveItem(slot, const Vector& pos, layout, float size, float alpha, bool) 0x008453c0,
+--   PlayerHUD::RenderActiveItem(slot, const Vector& pos, layout, float size, float alpha, bool) 0x0084c9e0,
 --   ret 0x18 (slot 83). `this` is one of the HUD's eight 0x6dc-byte player slots (api_more.lua): it must
 --   lie on that grid and hold the HUD (+4), its own index (+8) and a player (+0).
 --   PRE -> true: not drawn. A table (HideItem, HideOutline, HideChargeBar, CropOffset) changes the drawing
@@ -1016,14 +1016,14 @@ do
   end
 end
 
--- MC_PRE_RENDER (1135): (), before Manager::Render() 0x009555c0 (slot 84), once per frame drawn
+-- MC_PRE_RENDER (1135): (), before Manager::Render() 0x0096b300 (slot 84), once per frame drawn
 if M.MC_PRE_RENDER then
   on("Manager::Render", { M.MC_PRE_RENDER }, function() run(M.MC_PRE_RENDER, nil) end, nil)
 end
 
 -- MC_POST_PLAYER_ADD_EFFECT (1273): (player, item, addCostume, count), param = item
 -- MC_POST_ROOM_ADD_EFFECT (1274): (item), param = item
---   after TemporaryEffects::AddEffect(TemporaryEffect* effect, bool addCostume, int count) 0x00930220,
+--   after TemporaryEffects::AddEffect(TemporaryEffect* effect, bool addCostume, int count) 0x00945790,
 --   ret 0xc (slot 85), when it did something: not disabled (+0x11), a count, an item (effect+0).
 --   Whose effects: a player's are at player+0x1508 (GetEffects, reg 0x004361c0: `lea eax, [ecx+0x1508]`)
 --   and point back at it (+0x14); the room's are at room+0x7310 (Room::Init clears them there).
@@ -1045,7 +1045,7 @@ do
         if not it then return end
         return { p, it, bool_at(esp + 8), count }
       end
-      if RM and listening[RM] and self == ptr(Game():GetRoom()) + 0x7310 then
+      if RM and listening[RM] and self == ptr(Game():GetRoom()) + 0x7328 then
         local it = item_at(r32(effect), "TemporaryEffects::AddEffect (the item)")
         if it then return { false, it } end
       end
@@ -1057,7 +1057,7 @@ do
 end
 
 -- MC_POST_PLAYER_TRIGGER_EFFECT_REMOVED (1268): (player, item, count), param = item
---   after Entity_Player::TriggerEffectRemoved(item, count) 0x00793970, ret 8 (slot 86): the player's
+--   after Entity_Player::TriggerEffectRemoved(item, count) 0x0079c5f0, ret 8 (slot 86): the player's
 --   effects lost `count` of that item's (TemporaryEffects' removal 0x009303f0 calls it on its _player).
 if M.MC_POST_PLAYER_TRIGGER_EFFECT_REMOVED then
   local id = M.MC_POST_PLAYER_TRIGGER_EFFECT_REMOVED
@@ -1071,9 +1071,9 @@ if M.MC_POST_PLAYER_TRIGGER_EFFECT_REMOVED then
 end
 
 -- MC_PLAYER_GET_ACTIVE_MAX_CHARGE (1072): (item, player, varData, currentMax), param = item -> an integer
---   Entity_Player::GetActiveMaxCharge(item, varData, a word nobody reads) 0x007911f0, ret 0xc (slot 87)
+--   Entity_Player::GetActiveMaxCharge(item, varData, a word nobody reads) 0x00799e70, ret 0xc (slot 87)
 -- MC_PLAYER_GET_ACTIVE_MIN_USABLE_CHARGE (1073): (slot, player, currentMin), param = the slot's item
---   Entity_Player::GetActiveMinUsableCharge(slot) 0x00791380, ret 4 (slot 88)
+--   Entity_Player::GetActiveMinUsableCharge(slot) 0x0079a000, ret 4 (slot 88)
 -- Both answer a value the game has just worked out; an integer from the callbacks replaces it (not below 0).
 if M.MC_PLAYER_GET_ACTIVE_MAX_CHARGE then
   local id = M.MC_PLAYER_GET_ACTIVE_MAX_CHARGE
@@ -1106,7 +1106,7 @@ if M.MC_PLAYER_GET_ACTIVE_MIN_USABLE_CHARGE then
   end)
 end
 
--- MC_PRE_NEW_ROOM (1200): (room, descriptor), before Room::Init(int, RoomDescriptor*) 0x007f2800, ret 8
+-- MC_PRE_NEW_ROOM (1200): (room, descriptor), before Room::Init(int, RoomDescriptor*) 0x007fab70, ret 8
 --   (slot 89). `this` must be the game's room; the descriptor must be the level's own for that room
 --   (GetRoomByIdx of its grid index answers the same address) or it is not handed over.
 if M.MC_PRE_NEW_ROOM then
@@ -1124,7 +1124,7 @@ if M.MC_PRE_NEW_ROOM then
   end, nil)
 end
 
--- MC_PRE_LEVEL_INIT (1060): (), before Level::Init(bool) 0x00744940, ret 4 (slot 90); `this` is the level
+-- MC_PRE_LEVEL_INIT (1060): (), before Level::Init(bool) 0x0074c3f0, ret 4 (slot 90); `this` is the level
 if M.MC_PRE_LEVEL_INIT then
   on("Level::Init", { M.MC_PRE_LEVEL_INIT }, function(self)
     if ptr(Game():GetLevel()) ~= self then wrong("Level::Init", self) return end
@@ -1133,15 +1133,15 @@ if M.MC_PRE_LEVEL_INIT then
 end
 
 -- MC_PRE_APPLY_TEARFLAG_EFFECTS (1277) / MC_POST_ (1278): (npc, position, tearFlags, source, damage),
---   param = the source's type. Entity_Tear::ApplyTearFlagEffects 0x0067af60 (slot 91) is static with the
+--   param = the source's type. Entity_Tear::ApplyTearFlagEffects 0x00681de0 (slot 91) is static with the
 --   entity in ECX, &position in EDX, then the flags (16 bytes), the source and the damage on the stack;
 --   its caller cleans up. As in REPENTOGON: nothing for an entity that is not an NPC, nor when the game's
---   own first test says the NPC ignores this source (IgnoreEffectFromFriendly 0x006acd10, ret 4, which
+--   own first test says the NPC ignores this source (IgnoreEffectFromFriendly 0x006b3ca0, ret 4, which
 --   the function calls at 0x0067afbb). PRE -> false: no effect; a table: Position, TearFlags, Damage.
 --   A new position is written where EDX points and put back afterwards.
 do
   local PRE, POST = M.MC_PRE_APPLY_TEARFLAG_EFFECTS, M.MC_POST_APPLY_TEARFLAG_EFFECTS
-  local IGNORES = 0x006acd10
+  local IGNORES = 0x006b3ca0
   local list = ids(PRE, POST)
   if #list > 0 then
     on("Entity_Tear::ApplyTearFlagEffects", list, function(self, esp, edx)
@@ -1179,7 +1179,7 @@ end
 
 -- MC_PRE_PLAYER_TRIGGER_ROOM_CLEAR (1069) -> false: the player's room-clear effects are skipped;
 -- MC_POST_PLAYER_TRIGGER_ROOM_CLEAR (1138): (player), param = player variant.
---   Entity_Player::TriggerRoomClear() 0x007a8fd0 (slot 92), called per player when the room is cleared.
+--   Entity_Player::TriggerRoomClear() 0x007b1d60 (slot 92), called per player when the room is cleared.
 do
   local PRE, POST = M.MC_PRE_PLAYER_TRIGGER_ROOM_CLEAR, M.MC_POST_PLAYER_TRIGGER_ROOM_CLEAR
   local list = ids(PRE, POST)
@@ -1197,7 +1197,7 @@ do
 end
 
 -- MC_POST_PLAYER_NEW_ROOM_TEMP_EFFECTS (1077): (player), param = player type, after
---   Entity_Player::TriggerNewRoom_TemporaryEffects() 0x007a8350 (slot 93)
+--   Entity_Player::TriggerNewRoom_TemporaryEffects() 0x007b1360 (slot 93)
 if M.MC_POST_PLAYER_NEW_ROOM_TEMP_EFFECTS then
   local id = M.MC_POST_PLAYER_NEW_ROOM_TEMP_EFFECTS
   on("Entity_Player::TriggerNewRoom_TemporaryEffects", { id }, nil, function(self)
@@ -1207,7 +1207,7 @@ if M.MC_POST_PLAYER_NEW_ROOM_TEMP_EFFECTS then
 end
 
 -- MC_POST_PLAYER_NEW_LEVEL (1078): (player, fromPlayerUpdate, postLevelInitFinished), param = player type,
---   after Entity_Player::TriggerNewStage(bool) 0x007a4ba0, ret 4 (slot 94). postLevelInitFinished is the
+--   after Entity_Player::TriggerNewStage(bool) 0x007af740, ret 4 (slot 94). postLevelInitFinished is the
 --   player's byte at +0x1824: InitPostLevelInitStats sets it to 1 as it ends (0x007bea6e), Entity_Player::
 --   Update runs InitPostLevelInitStats while it is 0 (0x00782d5b), and TriggerNewStage reads it (0x007a4fdc)
 --   (REPENTOGON has it at 0x1810: this stretch of the player has moved by 20, api_player.lua).
@@ -1215,7 +1215,7 @@ if M.MC_POST_PLAYER_NEW_LEVEL then
   local id = M.MC_POST_PLAYER_NEW_LEVEL
   on("Entity_Player::TriggerNewStage", { id }, function(self, esp)
     local p = as("EntityPlayer", self, "Entity_Player::TriggerNewStage")
-    if p then return { p, bool_at(esp + 4) } end
+    if p then return { p, false } end
   end, function(self, esp, eax, k)
     if k then run(id, k[1]:GetPlayerType(), k[1], k[2], r8(self + 0x1824) ~= 0) end
   end)
@@ -1468,7 +1468,7 @@ local GAME_PTR = 0x00c9a5f8                          -- the game object (asm: re
 
 -- MC_PRE_ITEM_OVERLAY_SHOW (1076): (overlayID, delay, player), param = overlayID -> true: not shown;
 --   an integer: that overlay instead.  MC_POST_ITEM_OVERLAY_SHOW (1134): the same, after.
---   ItemOverlay::Show(id, delay, player) 0x009ad210, ret 0xc (slot 28; every ret reached pops 0xc,
+--   ItemOverlay::Show(id, delay, player) 0x009c4a50, ret 0xc (slot 28; every ret reached pops 0xc,
 --   .scratch/rgon/h2/rets.py). `this` is the game's overlay, game+0x1c034 (Game::GetItemOverlay 0x00456860 is
 --   `lea eax, [ecx + 0x1c034]; ret`, and the callers pass what it answers: 0x005be6f3..0x005be700 push
 --   (0x27, 0, 0)). It refuses an id above 0x2f (0x009ad221) and stores it at +4 (0x009ad27a). The player
@@ -1504,7 +1504,7 @@ end
 --   Room::SpawnGridEntity(gridIndex, type, variant, seed, varData) 0x007f3fc0, ret 0x14 (slot 22, reg: the
 --   game's Lua Room:SpawnGridEntity is this function, its arguments in that order); desc is nil there, and a
 --   GridEntityDesc answered there is accepted and not supported (said once).
---   Room::SpawnGridEntityDesc(gridIndex, GridEntityDesc*) 0x007ebd50, ret 8 (slot 97, round 109; REPENTOGON's
+--   Room::SpawnGridEntityDesc(gridIndex, GridEntityDesc*) 0x007f4070, ret 8 (slot 97, round 109; REPENTOGON's
 --   signature matches it once): the room's own spawns from a descriptor (its callers 0x004feaba, 0x00820baa).
 --   desc is the game's GridEntityDesc (Type +0, Variant +4, SpawnSeed +0x10, VarData +0x14: the Lua
 --   registration's data members). A table answered there spawns those through SpawnGridEntity instead, and a
@@ -1556,17 +1556,17 @@ do
 end
 
 -- MC_POST_TEAR_DEATH (1033): (tear), param = tear variant.  MC_POST_PROJECTILE_DEATH (1032): (projectile),
---   param = projectile variant. Before Entity::Remove 0x006acb00 (slot 95; vtable slot 10 of every entity
+--   param = projectile variant. Before Entity::Remove 0x006b3a90 (slot 95; vtable slot 10 of every entity
 --   class, ret 0) when it is called from the place in each Update where REPENTOGON's patch replaces the call:
---   Entity_Tear::Update's `mov eax, [eax + 0x28]; call eax` at 0x0066a366 (return address 0x0066a36b;
+--   Entity_Tear::Update's `mov eax, [eax + 0x28]; call eax` at 0x0066a366 (return address 0x00670fab;
 --   REPENTOGON's signature goes on with the code after the jmp that follows, which here begins with
 --   `lea esi, [edi + 0x428]` before the same `push; mov edx, esi; lea ecx, [ebp - ..]`), and
---   Entity_Projectile::Update's `mov ecx, edi; call [eax + 0x28]` at 0x006580b3 (return address 0x006580b8;
+--   Entity_Projectile::Update's `mov ecx, edi; call [eax + 0x28]` at 0x006580b3 (return address 0x0065ec48;
 --   REPENTOGON's signature `8bcfff50??837f??02` matches there once).
 do
   local TD, PD = M.MC_POST_TEAR_DEATH, M.MC_POST_PROJECTILE_DEATH
   local list = ids(TD, PD)
-  local TEAR_DIES, PROJ_DIES = 0x0066a36b, 0x006580b8
+  local TEAR_DIES, PROJ_DIES = 0x00670fab, 0x0065ec48
   T.death_sites = { tear = TEAR_DIES, projectile = PROJ_DIES }
   if #list > 0 then
     on("Entity::Remove", list, function(self, esp)
@@ -1588,10 +1588,10 @@ end
 
 -- MC_POST_ROOM_RENDER_ENTITIES (1044): (), after the room's entities are drawn. REPENTOGON patches Room::Render
 --   (reg 0x00817a30) at the loop that follows them (`xor esi, esi; lea eax, [edi + 0x1218]; cmp [eax + 0xa0],
---   esi`, here at 0x00810c97). The instruction before it is the last of three calls of 0x004199d0 (slot 98,
---   ret 8) with ecx = room+0x1218, so the callback runs after that call, when it returns to 0x00810c97.
+--   esi`, here at 0x008193aa). The instruction before it is the last of three calls of 0x0041ae60 (slot 98,
+--   ret 8) with ecx = room+0x1218, so the callback runs after that call, when it returns to 0x008193aa.
 if M.MC_POST_ROOM_RENDER_ENTITIES then
-  local id, SITE = M.MC_POST_ROOM_RENDER_ENTITIES, 0x00810c97
+  local id, SITE = M.MC_POST_ROOM_RENDER_ENTITIES, 0x008193aa
   on("Room::RenderEntityPass_004199d0", { id }, function(self, esp)
     if r32(esp) == SITE then return { true } end
   end, function(self, esp, eax, k)
@@ -1603,7 +1603,7 @@ end
 --   -> true: not drawn; a table: its Position (Vector) and Scale (number) are drawn with. CropOffset changes the
 --   drawing inside the function in REPENTOGON: accepted here, not supported (said once); the cropOffset handed
 --   over is always (0, 0) (REPENTOGON computes Monkey Paw's from a player field this layer has not measured).
---   PlayerHUD::RenderTrinket(slot, const Vector* pos, float, float scale, bool) 0x00846ff0, ret 0x14 (slot 96):
+--   PlayerHUD::RenderTrinket(slot, const Vector* pos, float, float scale, bool) 0x0084fa90, ret 0x14 (slot 96):
 --   `this` is one of the HUD's eight 0x6dc-byte player slots (as for RenderActiveItem); the function draws
 --   nothing when the slot's trinket (+0x200 + slot*0x18) or its image (+8 from there) is 0 (0x0084700e,
 --   0x0084701b), and then the callback does not run either, as in REPENTOGON.
@@ -1649,7 +1649,7 @@ do
 end
 
 -- MC_GET_SHOP_ITEM_PRICE (1066): (variant, subtype, shopItemID, price), param = variant -> an integer: the price.
---   Room::GetShopItemPrice 0x008151e0 (slot 99), ecx = the game's room, (variant, subtype, shopItemId, a word its
+--   Room::GetShopItemPrice 0x0081d870 (slot 99), ecx = the game's room, (variant, subtype, shopItemId, a word its
 --   7 callers pass as 0), ret 0x10: one word more than REPENTOGON's declaration. Its callers store what it
 --   answers as the pickup's Price (+0x534) and then hand it to 0x00816250 (ecx the room), which may adjust it
 --   further; REPENTOGON's callback answers for the first function, and so does this one.
@@ -1771,21 +1771,21 @@ if B.INSN and B.reg and B.xmm then
         if also_xmm1 then xmm(1, res) end
       end)
     end
-    stat("TearsUp", STAGE.TEARS_UP, function(ebp) return ebp - 0x474 end, false, true)
+    stat("TearsUp", STAGE.TEARS_UP, function(ebp) return ebp - 0x478 end, false, true)
     stat("FlatTears", STAGE.FLAT_TEARS, function(ebp) return ebp - 0x460 end, true, false)
     stat("DamageUp", STAGE.DAMAGE_UP, function(ebp, pa)
       local esi = reg("esi")
-      if esi == pa + 0x1470 then return esi end
+      if esi == pa + 0x1474 then return esi end
     end, false, false)
     stat("FlatDamage", STAGE.FLAT_DAMAGE, function(ebp, pa)
-      if reg("esi") == pa then return pa + 0x1470 end
+      if reg("esi") == pa then return pa + 0x1474 end
     end, false, false)
   end
 
   -- MC_PRE_PLAYER_USE_BOMB (1220): (player), param = the player's variant -> false: no bomb is placed.
   --   Entity_Player::control_bombs 0x00780f40 at 0x00781266, right after `cmp [edi+0x1610], 0; jg
   --   0x781b84` (REPENTOGON's signature matches once at the jg); edi = the player. Cancelling goes where
-  --   that jg goes, 0x00781b84, the function's epilogue.
+  --   that jg goes, 0x0078a334, the function's epilogue.
   -- MC_POST_PLAYER_USE_BOMB (1221): (player, bomb), param = the player's variant, after each bomb placed:
   --   0x00781b6b, the placing loop's end, after the bomb's own Update; the bomb is [esp+0x20] (the answer of
   --   Game::Spawn, 0x0078157b), edi the player.
@@ -1794,7 +1794,7 @@ if B.INSN and B.reg and B.xmm then
     at("Entity_Player::control_bombs@PreUseBomb", { PRE_BOMB }, function()
       local p = as("EntityPlayer", reg("edi"), "Entity_Player::control_bombs@PreUseBomb")
       if not p then return end
-      if run(PRE_BOMB, p.Variant, p) == false then return 0x00781b84 end
+      if run(PRE_BOMB, p.Variant, p) == false then return 0x0078a334 end
     end)
   end
   if POST_BOMB then
@@ -1834,7 +1834,7 @@ if B.INSN and B.reg and B.xmm then
   -- (RenderModdedCharacterPortrait, for the wheel only). 0x008f8860 (playerType
   -- [ebx+8], edi = its config) has played the character's animation on the shared
   -- portrait sprite [edi+0x138] by 0x008f89c4 and draws it after; the wheel's call
-  -- returns to 0x0094c44a. ANM2::SetLayerFrame is 0x0040a7e0 (thiscall (layer,
+  -- returns to 0x00961eec. ANM2::SetLayerFrame is 0x0040baa0 (thiscall (layer,
   -- frame), ret 8; the game's Lua registration binds Sprite.SetLayerFrame to it,
   -- `push 0x40a7e0` at 0x008673f1). It does nothing without a current animation
   -- ([sprite+0x34], 0x0040a7e3).
@@ -1845,8 +1845,8 @@ if B.INSN and B.reg and B.xmm then
       local spr = r32(edi + 0x138)
       if spr == 0 or r32(spr + 0x34) == 0 then return end
       local frame = 0
-      if r32(ebx + 4) == 0x0094c44a and not T.character_unlocked(ri32(ebx + 8)) then frame = 1 end
-      call(0x0040a7e0, spr, 0, frame)
+      if r32(ebx + 4) == 0x00961eec and not T.character_unlocked(ri32(ebx + 8)) then frame = 1 end
+      call(0x0040baa0, spr, 0, frame)
     end)
   end
 else

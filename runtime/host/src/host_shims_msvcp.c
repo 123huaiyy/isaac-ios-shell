@@ -89,12 +89,6 @@ enum {
     VP_IOS_BASE = 0x10002f24u, VP_BASIC_IOS = 0x10002f84u, VP_BIOS_IN_OSTREAM = 0x10002f8cu,
     VP_BIOS_IN_ISTREAM = 0x10003060u, VP_BIOS_IN_IOSTREAM = 0x100053f4u, VP_STREAMBUF = 0x10002f9cu,
 };
-/* The game's basic_streambuf vtable slots 1,2,5,7,8,9,12,13,14 are IAT jump
- * thunks (`jmp dword ptr [msvcp140 slot]`) packed at 0x00aef065..0x00aef0a1:
- * a slot pointing there means "the base-class implementation". */
-#define IAT_THUNK_LO ISAAC_MSVCP_THUNK_LO
-#define IAT_THUNK_HI ISAAC_MSVCP_THUNK_HI
-
 static void msvcp_fatal(const char *what, uint32_t msg_va) {
     char msg[256] = "";
     if (msg_va) (void)isaac_guest_cstr(msg_va, msg, sizeof msg, what);
@@ -172,7 +166,18 @@ static uint32_t vcall(CpuState *cpu, uint32_t self, uint32_t slot,
 }
 static int slot_is_base(uint32_t self, uint32_t slot) {
     uint32_t fn = isaac_r32(isaac_r32(self) + slot);
-    return fn >= IAT_THUNK_LO && fn < IAT_THUNK_HI;
+    /* Imports are scattered in the executable. Only the six-byte jump
+     * through an IAT slot is a base-class thunk. An address range also
+     * contains the game's stringbuf overflow and underflow implementations. */
+    if (fn < ISAAC_TEXT_VA || fn > ISAAC_TEXT_END_VA - 6u) {
+        return 0;
+    }
+    const uint8_t *code = (const uint8_t *)isaac_g(fn);
+    if (code[0] != 0xffu || code[1] != 0x25u) return 0;
+    uint32_t iat_slot;
+    memcpy(&iat_slot, code + 2u, sizeof iat_slot);
+    iat_slot -= ISAAC_IAT_VA;
+    return iat_slot < ISAAC_IAT_SLOTS * 4u && (iat_slot & 3u) == 0;
 }
 /* Call a __cdecl guest function pointer with one pointer argument. */
 static uint32_t ccall1(CpuState *cpu, uint32_t fn, uint32_t arg) {

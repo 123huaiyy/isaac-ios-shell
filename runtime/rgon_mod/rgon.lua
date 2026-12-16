@@ -171,8 +171,8 @@ end
 -- addresses in v1.9.7.17
 ------------------------------------------------------------------------------
 local VA = {
-  Player_GetHealthType = 0x007cafe0,      -- sig  __thiscall int Entity_Player::GetHealthType()
-  CoopBabiesOnly       = 0x009ba980,      -- sig  static bool PlayerManager::CoopBabiesOnly()
+  Player_GetHealthType = 0x007d3bc0,      -- sig  __thiscall int Entity_Player::GetHealthType()
+  CoopBabiesOnly       = 0x009d24c0,      -- sig  static bool PlayerManager::CoopBabiesOnly()
 }
 
 ------------------------------------------------------------------------------
@@ -923,5 +923,5 @@ B.gate(R, ALLOW)
 do
   local n = 0
   for _ in pairs(R.Implemented) do n = n + 1 end
-  log(string.format("API %s for game v1.9.7.17: %d name(s) implemented", VERSION, n))
+  log(string.format("API %s for game v1.9.7.20: %d name(s) implemented", VERSION, n))
 end

@@ -11,9 +11,11 @@
 #import <UIKit/UIKit.h>
 #import <GameController/GameController.h>
 #import <CoreHaptics/CoreHaptics.h>
+#include <atomic>
 #import <dlfcn.h>
 #import <execinfo.h>
 #import <fcntl.h>
+#include <math.h>
 #import <pthread.h>
 #import <signal.h>
 #import <stdio.h>
@@ -29,6 +31,7 @@ typedef int  (*fn_isaac_run_boot)(int verbose);
 typedef int  (*fn_isaac_run_main)(void);
 typedef void (*fn_isaac_native_request_stop)(void);
 typedef int  (*fn_isaac_native_get_frame_count)(void);
+typedef uint64_t (*fn_isaac_ios_presented_frame_count)(void);
 typedef void (*fn_isaac_native_set_key)(int vk, int down);
 typedef void (*fn_isaac_native_set_pad)(int slot, int connected, uint16_t buttons,
                                         uint8_t lt, uint8_t rt,
@@ -50,6 +53,7 @@ struct HostAPI {
     fn_isaac_run_main               run_main;
     fn_isaac_native_request_stop    request_stop;
     fn_isaac_native_get_frame_count get_frame_count;
+    fn_isaac_ios_presented_frame_count presented_frame_count;
     fn_isaac_native_set_key         set_key;
     fn_isaac_native_set_pad         set_pad;
     fn_isaac_native_set_rumble_cb   set_rumble_cb;
@@ -67,7 +71,7 @@ static void *g_host_handle = NULL;
 static void *g_lifted_handle = NULL;
 static void *g_pending_gl_layer = NULL;
 static int   g_pending_target_fps = 60;
-static volatile bool g_engine_running = false;
+static std::atomic<bool> g_engine_running{false};
 static pthread_t g_engine_thread;
 static bool g_controller_monitor_started = false;
 static bool g_logging_inited = false;
@@ -125,15 +129,18 @@ static void isaac_objc_exception_handler(NSException *ex) {
 }
 
 /* Physical GCController polling -> XInput slots 0..3 */
-static void poll_physical_controllers(void) {
-    if (!g_host.set_pad) return;
+static int g_physical_slots; /* Main thread. */
+
+static bool poll_physical_controllers(void) {
+    if (!g_host.set_pad) return false;
     NSArray<GCController *> *ctrls = [GCController controllers];
-    if (ctrls.count == 0) return;
     int slot = 0;
     for (GCController *c in ctrls) {
         if (slot >= 4) break;
         GCExtendedGamepad *gp = c.extendedGamepad;
         if (!gp) continue;
+        if (slot == 0 && g_physical_slots == 0)
+            g_host.set_pad(0, 0, 0, 0, 0, 0, 0, 0, 0);
         uint16_t btns = 0;
         if (gp.dpad.up.pressed)             btns |= 0x0001;
         if (gp.dpad.down.pressed)           btns |= 0x0002;
@@ -158,6 +165,10 @@ static void poll_physical_controllers(void) {
         g_host.set_pad(slot, 1, btns, lt, rt, lx, ly, rx, ry);
         ++slot;
     }
+    for (int removed = slot; removed < g_physical_slots; ++removed)
+        g_host.set_pad(removed, 0, 0, 0, 0, 0, 0, 0, 0);
+    g_physical_slots = slot;
+    return slot > 0;
 }
 
 static void ios_rumble_callback(int slot, uint16_t left, uint16_t right) {
@@ -177,6 +188,21 @@ static void *engine_thread_entry(void *arg) {
     @autoreleasepool {
         g_engine_running = true;
         setenv("ISAAC_LOW_RAM", "1", 0);
+        NSString *preferredLanguage = NSLocale.preferredLanguages.firstObject;
+        NSString *savedLang = [NSUserDefaults.standardUserDefaults stringForKey:@"isaac.game.language"];
+        NSString *gameRoot = [NSString stringWithUTF8String:g_bundle_dir];
+        NSString *docsRoot = [NSString stringWithUTF8String:g_docs_dir];
+        NSString *chinesePack = [gameRoot stringByAppendingPathComponent:@"resources/packed/repentance_zh.a"];
+        NSString *docsChinesePack = [docsRoot stringByAppendingPathComponent:@"resources/packed/repentance_zh.a"];
+        BOOL hasChinesePack = [NSFileManager.defaultManager fileExistsAtPath:chinesePack] ||
+                              [NSFileManager.defaultManager fileExistsAtPath:docsChinesePack];
+        BOOL wantZh = [savedLang isEqualToString:@"zh"] ||
+                      (![savedLang isEqualToString:@"en"] && [preferredLanguage hasPrefix:@"zh"]);
+        BOOL useChinese = wantZh && hasChinesePack;
+        setenv("ISAAC_GAME_LANGUAGE", useChinese ? "zh" : "en", 1);
+        fprintf(stderr, "[IsaacBridge] game language=%s (pref=%s)\n",
+                useChinese ? "zh" : "en",
+                savedLang ? savedLang.UTF8String : "auto");
         if (g_docs_dir[0]) {
             chdir(g_docs_dir);
         }
@@ -254,7 +280,7 @@ void isaac_bridge_setup_logging(const char *docs_isaac_dir) {
 
     freopen(g_boot_log_path, "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v7 Landscape+GLES+MultiTouch) ===\n");
+    fprintf(stderr, "=== Isaac-iOS Repentance+ v1.9.7.20.J514 Boot Log (v12 Live FPS) ===\n");
     fprintf(stderr, "[IsaacBridge] bundle=%s\n", [NSBundle mainBundle].bundlePath.UTF8String);
     fprintf(stderr, "[IsaacBridge] frameworks=%s\n", [NSBundle mainBundle].privateFrameworksPath.UTF8String);
     fflush(stderr);
@@ -312,6 +338,7 @@ bool isaac_bridge_load_host_dylib(char *err_buf, int err_cap) {
             g_host.run_main           = (fn_isaac_run_main)dlsym(h, "isaac_run_main");
             g_host.request_stop       = (fn_isaac_native_request_stop)dlsym(h, "isaac_native_request_stop");
             g_host.get_frame_count    = (fn_isaac_native_get_frame_count)dlsym(h, "isaac_native_get_frame_count");
+            g_host.presented_frame_count = (fn_isaac_ios_presented_frame_count)dlsym(h, "isaac_ios_presented_frame_count");
             g_host.set_key            = (fn_isaac_native_set_key)dlsym(h, "isaac_native_set_key");
             g_host.set_pad            = (fn_isaac_native_set_pad)dlsym(h, "isaac_native_set_pad");
             g_host.set_rumble_cb      = (fn_isaac_native_set_rumble_cb)dlsym(h, "isaac_native_set_rumble_cb");
@@ -445,6 +472,9 @@ bool isaac_bridge_start_engine(const char *segs_path,
 void isaac_bridge_request_stop(void)  { if (g_host.request_stop) g_host.request_stop(); }
 bool isaac_bridge_is_running(void)    { return g_engine_running; }
 int  isaac_bridge_frame_count(void)   { return g_host.get_frame_count ? g_host.get_frame_count() : 0; }
+uint64_t isaac_bridge_presented_frame_count(void) {
+    return g_host.presented_frame_count ? g_host.presented_frame_count() : 0;
+}
 int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap) {
     if (!out_buf || out_cap <= 1) return 0;
     return snprintf(out_buf, (size_t)out_cap, "%s", g_boot_stage);
@@ -466,10 +496,7 @@ void isaac_bridge_tap_key(int vk, int hold_ms) {
 void isaac_bridge_set_touch_pad(uint16_t buttons, uint8_t lt, uint8_t rt,
                                 int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
     if (!g_host.set_pad) return;
-    if ([GCController controllers].count > 0) {
-        poll_physical_controllers();
-        return;
-    }
+    if (poll_physical_controllers()) return;
     g_host.set_pad(0, 1, buttons, lt, rt, lx, ly, rx, ry);
 }
 
@@ -477,15 +504,18 @@ void isaac_bridge_start_controller_monitor(void) {
     if (g_controller_monitor_started) return;
     g_controller_monitor_started = true;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(NSTimer * _Nonnull t) {
+        NSTimer *timer = [NSTimer timerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(NSTimer * _Nonnull t) {
             (void)t;
-            if ([GCController controllers].count > 0) poll_physical_controllers();
+            poll_physical_controllers();
         }];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
     });
 }
 
 bool isaac_bridge_has_physical_controller(void) {
-    return [GCController controllers].count > 0;
+    for (GCController *controller in [GCController controllers])
+        if (controller.extendedGamepad) return true;
+    return false;
 }
 
 void isaac_bridge_coop_configure(const char *nickname, const char *relay_host, uint16_t relay_port, const char *room_code) {
@@ -504,6 +534,14 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 }
 
 } /* extern "C" */
+
+static CGFloat isaacDrawableScale(CGSize bounds) {
+    const CGFloat screenScale = fmin(UIScreen.mainScreen.scale, 2.0);
+    const CGFloat viewArea = bounds.width * bounds.height;
+    const CGFloat maxDrawablePixels = 800000.0;
+    // Limit GPU fill on large displays. UIKit controls still use view points.
+    return viewArea > 0.0 ? fmin(screenScale, sqrt(maxDrawablePixels / viewArea)) : screenScale;
+}
 
 /* Lazy OpenGLES CAEAGLLayer host view: ZERO compile-time OpenGLES linkage on main Isaac executable */
 @implementation IsaacGLHostView
@@ -540,8 +578,7 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 - (void)isaacCommonInit {
     self.opaque = YES;
     self.backgroundColor = [UIColor blackColor];
-    /* Cap Retina scale at 2.0x: crisp 1080p-class pixel-art without 4096x2048 3x FBO overhead */
-    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
+    CGFloat scale = isaacDrawableScale(self.bounds.size);
     self.contentScaleFactor = scale;
     CALayer *glLayer = self.layer;
     glLayer.opaque = YES;
@@ -568,7 +605,7 @@ int isaac_bridge_coop_status_json(char *out_buf, int out_cap) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat scale = fmin([UIScreen mainScreen].scale, 2.0);
+    CGFloat scale = isaacDrawableScale(self.bounds.size);
     self.contentScaleFactor = scale;
     self.layer.contentsScale = scale;
     isaac_bridge_mark_surface_dirty();

@@ -140,6 +140,11 @@ final class IsaacAppViewModel: ObservableObject {
     @Published var hasSegsFile: Bool = false
     @Published var hasResourcesDir: Bool = false
     @Published var hasLiftedDylib: Bool = false
+    @Published var gameLanguage: String = UserDefaults.standard.string(forKey: "isaac.game.language") ?? "auto" {
+        didSet {
+            UserDefaults.standard.set(gameLanguage, forKey: "isaac.game.language")
+        }
+    }
 
     let documentsURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
@@ -152,6 +157,11 @@ final class IsaacAppViewModel: ObservableObject {
 
         let docsIsaac = IsaacAutoCompatEngine.shared.isaacRootURL(documentsURL: documentsURL)
         try? FileManager.default.createDirectory(at: docsIsaac, withIntermediateDirectories: true)
+
+        syncBundledRepentogonIfNeeded()
+        compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL,
+                                                                          writeBootSentinel: false,
+                                                                          recoverPreviousCrash: true)
 
         // Read previous crash report BEFORE redirecting stderr for this run
         let prevCrash = readBridgeString { buf, cap in
@@ -166,10 +176,6 @@ final class IsaacAppViewModel: ObservableObject {
         } else {
             lastCrashLog = prevCrash
         }
-
-        // Seed bundled REPENTOGON scripts & inspect payload files
-        syncBundledRepentogonIfNeeded()
-        compatReport = IsaacAutoCompatEngine.shared.prepareModsForBoot(documentsURL: documentsURL, writeBootSentinel: false)
 
         let bundleURL = Bundle.main.bundleURL
         let bundledGameData = bundleURL.appendingPathComponent("GameData", isDirectory: true)
@@ -446,6 +452,19 @@ struct IsaacRootView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
+                }
+
+                HStack(spacing: 10) {
+                    Text("游戏语言")
+                        .font(.caption.bold())
+                        .foregroundColor(.white.opacity(0.85))
+                    Picker("游戏语言", selection: $model.gameLanguage) {
+                        Text("自动").tag("auto")
+                        Text("简体中文").tag("zh")
+                        Text("English").tag("en")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 260)
                 }
 
                 HStack(spacing: 10) {

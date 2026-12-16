@@ -26,17 +26,17 @@ end
 -- EntityPlayer:GetActiveMaxCharge(slot = 0) / GetActiveMinUsableCharge(slot = 0) -> int
 ------------------------------------------------------------------------------
 -- The game's own functions of a slot (asm, both thiscall, one stack word, `ret 4` on every path):
---   0x00791320 GetActiveMaxCharge(slot): 0 for slot 3 (the pocket active is not charged here) and for
---     slot 2 holding item 0x244 while game+0x26584 is 0x2c; otherwise it calls 0x007911f0 (slot 87's
+--   0x00799fa0 GetActiveMaxCharge(slot): 0 for slot 3 (the pocket active is not charged here) and for
+--     slot 2 holding item 0x244 while game+0x26584 is 0x2c; otherwise it calls 0x00799e70 (slot 87's
 --     GetActiveMaxCharge(item, varData, unused), ret 0xc) with the slot's item [player+0x1580+slot*0x20]
 --     and its varData [player+0x159c+slot*0x20] -- the ActiveItemDesc layout api_player.lua uses. 24
 --     callers, among them PlayerHUD::RenderActiveItem (0x008454c7).
---   0x00791380 GetActiveMinUsableCharge(slot): slot 88, the same two early exits; then 1 for four items
+--   0x0079a000 GetActiveMinUsableCharge(slot): slot 88, the same two early exits; then 1 for four items
 --     (0x263, 0x2d0, 0x93, and 0x23 under a condition), else the max charge.
 -- Both go through slot 87, so MC_PLAYER_GET_ACTIVE_MAX_CHARGE answers here too, as in REPENTOGON, whose
 -- Lua functions call the same two game functions.
 do
-  local MAX_OF_SLOT, MIN_OF_SLOT = 0x00791320, 0x00791380
+  local MAX_OF_SLOT, MIN_OF_SLOT = 0x00799fa0, 0x0079a000
   method("EntityPlayer", "GetActiveMaxCharge", function(self, slot)
     slot = slot_arg(slot, 1, "GetActiveMaxCharge")
     return signed(call(MAX_OF_SLOT, this(self, "GetActiveMaxCharge"), slot))
@@ -52,13 +52,13 @@ end
 ------------------------------------------------------------------------------
 -- REPENTOGON makes these a global table over the game's own room transition.
 -- Here (asm): the game object's pointer is at 0x00c9a5f8 and its RoomTransition at +0x1b83c -- the
--- callers of StartBossIntro (slot 24, 0x0082f1c0) do `mov ecx, [0xc71678]; lea ecx, [ecx + 0x1b83c]`
+-- callers of StartBossIntro (slot 24, 0x00837c10) do `mov ecx, [0xc71678]; lea ecx, [ecx + 0x1b83c]`
 -- (0x004ac076), and the game's render calls RoomTransition's render (0x00832850) with
 -- `lea ecx, [edi + 0x1b83c]` (0x006fc09b). In it:
 --   +0x000 the mode: StartBossIntro compares it (0x0082f21d), the render draws only for 2 and 3
 --          (0x00832860..0x0083286a);
 --   +0x038 the versus screen's sprite: StartBossIntro replaces its spritesheets (lea ecx, [edi + 0x38];
---          call 0x0040bf30, from 0x00830261 on) and versusscreen.anm2 is loaded by 0x0082ee40/0x0082f1c0;
+--          call 0x0040bf30, from 0x00830261 on) and versusscreen.anm2 is loaded by 0x0082ee40/0x00837c10;
 --   +0x238 the first boss of the intro: StartBossIntro stores its first argument there (0x0082f217), and
 --          the render draws the versus screen when it is not 0 and the mode is 2 (0x00832870..0x00832880).
 -- So IsRenderingBossIntro is "mode 2 and a boss", as the render itself decides.
@@ -225,15 +225,15 @@ do
     R.Implemented["EntityPlayer.GetMultiShotParams"] = true
     for n in pairs(MSP) do R.Implemented["MultiShotParams." .. n] = true end
     -- EntityPlayer:GetMultiShotPositionVelocity(loopIndex, weaponType, shotDirection, shotSpeed, params) -> PosVel.
-    -- The game registers it as a static function (its Lua thunk 0x00882f90 binds 0x00782160, which pops nothing),
+    -- The game registers it as a static function (its Lua thunk 0x00882f90 binds 0x0078a910, which pops nothing),
     -- so `player:GetMultiShotPositionVelocity` is nil (measured; REPENTOGON's notes say it "vanished" from the
-    -- API). 0x00782160 is cdecl, PosVel returned through a hidden first argument, the rest by value (asm, its
+    -- API). 0x0078a910 is cdecl, PosVel returned through a hidden first argument, the rest by value (asm, its
     -- reads): +0xc loopIndex, +0x10 weaponType, +0x14/+0x18 the direction, +0x1c the speed, +0x20 the 0x24
     -- bytes of the params (numTears word at +0x20, eyes at +0x34, crossEyed byte at +0x3c). The answer is a
     -- table with Position and Velocity, as a PosVel reads. As REPENTOGON's, a loop index above the params'
     -- tear count is an error.
     if rawget(c, "GetMultiShotPositionVelocity") == nil then
-      local POSVEL, f2i = 0x00782160, B.f2i
+      local POSVEL, f2i = 0x0078a910, B.f2i
       local PV_MT = { __name = "PosVel", __type = "PosVel" }
       local pv = B.cfn(function(self, i, w, dir, speed, params)
         this(self, "GetMultiShotPositionVelocity")

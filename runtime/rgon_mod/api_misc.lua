@@ -22,11 +22,11 @@ T.listen = listen
 ------------------------------------------------------------------------------
 -- Isaac.IsInGame() -> a run is on (not the menus)
 ------------------------------------------------------------------------------
--- The manager's state is 2 while a game is running: g_Manager = [0x00c9fa0c],
+-- The manager's state is 2 while a game is running: g_Manager = [0x00c9b194],
 -- state at +0x8 (the fields before PersistentGameData at +0x14, which is where
 -- this build has it too).
 static(Isaac, "Isaac", "IsInGame", function()
-  local manager = r32(0x00c9fa0c)
+  local manager = r32(0x00c9b194)
   return manager ~= 0 and r32(manager + 8) == 2
 end)
 

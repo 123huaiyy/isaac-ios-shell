@@ -30,7 +30,7 @@ T.unsupported = unsupported
 ------------------------------------------------------------------------------
 -- files, through the game's file layer
 ------------------------------------------------------------------------------
--- 0x00a178d0 (this = the file manager at 0x00c37a10; path, 0) opens a file of
+-- 0x00a314c0 (this = the file manager at 0x00c5ff60; path, 0) opens a file of
 -- the mounted tree and answers a stream; its vtable has close at +0, size at
 -- +4 and read(buffer, 1, size) at +0x14 -- the calls ModManager::ListMods
 -- makes to read a mod's metadata.xml (0x008f6381..0x008f6415).
@@ -38,7 +38,7 @@ local function read_file(path)
   local p = B.alloc(#path + 1)
   for i = 1, #path do w8(p + i - 1, path:byte(i)) end
   w8(p + #path, 0)
-  local stream = call(0x00a178d0, 0x00c37a10, p, 0)
+  local stream = call(0x00a314c0, 0x00c5ff60, p, 0)
   B.free(p)
   if stream == 0 then return nil end
   local vt = r32(stream)
@@ -64,18 +64,18 @@ T.read_file = read_file
 ------------------------------------------------------------------------------
 -- the mods, as the game lists them
 ------------------------------------------------------------------------------
--- g_Manager = [0x00c9fa0c]; its ModManager is at +0x2a6c0 (asm, 0x009b2474)
+-- g_Manager = [0x00c9b194]; its ModManager is at +0x2a6c0 (asm, 0x009b2474)
 -- and starts with a vector of ModEntry*: directory +0x00, name +0x18,
 -- enabled +0xfc. The list is in load order.
 local function mods()
   local out = {}
-  local man = r32(0x00c9fa0c)
+  local man = r32(0x00c9b194)
   if man == 0 then return out end
-  local first, last = r32(man + 0x2a6c0), r32(man + 0x2a6c4)
+  local first, last = r32(man + 0x2a990), r32(man + 0x2a994)
   if last < first or last - first > 4 * 4096 then return out end
   for at = first, last - 4, 4 do
     local e = r32(at)
-    local on = r8(e + 0xfc)
+    local on = r8(e + 0xfd)
     if on <= 1 then
       out[#out + 1] = { dir = B.stdstr(e), name = B.stdstr(e + 0x18), enabled = on == 1, address = e }
     end
@@ -364,20 +364,20 @@ end)
 -- achievements and the persistent game data
 ------------------------------------------------------------------------------
 -- The game's own achievements are numbers below 0x282 here (PersistentGameData
--- ::Unlocked, 0x00929aa0, answers false from there up). A mod's achievements
+-- ::Unlocked, 0x0093ef30, answers false from there up). A mod's achievements
 -- (achievements.xml in its content) get the numbers after them, in load
 -- order, and their state is kept by the layer: the game's save file has no
 -- room for them. PersistentGameData itself is at g_Manager + 0x14 (asm: every
 -- caller of Unlocked passes `lea ecx, [manager + 0x14]`).
 local GAME_ACHIEVEMENTS = 0x282
 local unlocked = {}                 -- a mod's achievement id -> true
-local function pgd() return r32(0x00c9fa0c) + 0x14 end
+local function pgd() return r32(0x00c9b194) + 0x14 end
 local function achievement_id(v, what)
   if mathtype(v) == "float" and v == math.floor(v) then v = math.tointeger(v) end
   if mathtype(v) ~= "integer" then error("bad argument #1 to '" .. what .. "' (integer expected, got " .. type(v) .. ")", 3) end
   return v
 end
-local function game_unlocked(id) return (call(0x00929aa0, pgd(), id & 0xffffffff) & 0xff) ~= 0 end
+local function game_unlocked(id) return (call(0x0093ef30, pgd(), id & 0xffffffff) & 0xff) ~= 0 end
 
 ------------------------------------------------------------------------------
 -- the layer's own save file (round 112)
@@ -498,7 +498,7 @@ T.store = store
 -- hidden flag follows it. An entry is written only while it holds 0 (the atoi
 -- of a name), -1 or the achievement's id, so a field that is not what this
 -- expects is left alone and said in the log.
-local ADDR = { players = 0x2a678, challenges = 0x2a664 }
+local ADDR = { players = 0x2a948, challenges = 0x2a934 }
 local PLAYER_SIZE, CHALLENGE_SIZE = 0x148, 0xa4
 local P_ACH, P_HIDDEN, ITEM_ACH, POCKET_ACH, C_ACH = 0xe8, 0x128, 0x50, 0x4, 0x48
 
@@ -533,7 +533,7 @@ local function achieved(text)
 end
 
 local function players_base()
-  local man = r32(0x00c9fa0c)
+  local man = r32(0x00c9b194)
   if man == 0 then return 0, 0 end
   local first, last = r32(man + ADDR.players), r32(man + ADDR.players + 4)
   if last < first then return 0, 0 end
@@ -641,7 +641,7 @@ local function build_gates()
   end
   -- challenges: each name of `achievements`, in the place the game put its atoi
   local cset = XN.CHALLENGE and entries(XN.CHALLENGE)
-  local man = r32(0x00c9fa0c)
+  local man = r32(0x00c9b194)
   local c0, c1 = r32(man + ADDR.challenges), r32(man + ADDR.challenges + 4)
   for _, e in ipairs(cset and cset.list or {}) do
     local list = e.sourceid and e.name and e.achievements
@@ -746,11 +746,11 @@ function T.achievements_load(no_build)
     end
   end
   apply_all()
-  log(string.format("named achievements: save slot %d, %d of a mod's unlocked in the layer's save file", r32(r32(0x00c9fa0c) + 0x10), n))
+  log(string.format("named achievements: save slot %d, %d of a mod's unlocked in the layer's save file", r32(r32(0x00c9b194) + 0x10), n))
   return n
 end
 store.on_mod(function()
-  if r32(r32(0x00c9fa0c) + 0x10) ~= 0 then T.achievements_load(true) end
+  if r32(r32(0x00c9b194) + 0x10) ~= 0 then T.achievements_load(true) end
 end)
 
 local function changed(id)
@@ -788,19 +788,19 @@ end
 function P:TryUnlock(id, blockPaperPopup)
   id = achievement_id(id, "TryUnlock")
   if id >= GAME_ACHIEVEMENTS then return unlock_modded(id) end
-  return (call(0x00929a20, pgd(), id & 0xffffffff) & 0xff) ~= 0
+  return (call(0x0093eeb0, pgd(), id & 0xffffffff) & 0xff) ~= 0
 end
 function P:Unlock(id, blockPaperPopup)
   id = achievement_id(id, "Unlock")
   if id >= GAME_ACHIEVEMENTS then return unlock_modded(id) end
-  return (call(0x00929a20, pgd(), id & 0xffffffff) & 0xff) ~= 0
+  return (call(0x0093eeb0, pgd(), id & 0xffffffff) & 0xff) ~= 0
 end
 function P:IncreaseEventCounter(counter, amount)
-  call(0x00929b40, pgd(), achievement_id(counter, "IncreaseEventCounter") & 0xffffffff, achievement_id(amount, "IncreaseEventCounter") & 0xffffffff)
+  call(0x0093efd0, pgd(), achievement_id(counter, "IncreaseEventCounter") & 0xffffffff, achievement_id(amount, "IncreaseEventCounter") & 0xffffffff)
 end
-function P:GetBestiaryKillCount(etype, variant) return call(0x0092b100, pgd(), etype, variant or 0) end
-function P:GetBestiaryDeathCount(etype, variant) return call(0x0092b070, pgd(), etype, variant or 0) end
-function P:GetBestiaryEncounterCount(etype, variant) return call(0x0092b190, pgd(), etype, variant or 0) end
+function P:GetBestiaryKillCount(etype, variant) return call(0x00940590, pgd(), etype, variant or 0) end
+function P:GetBestiaryDeathCount(etype, variant) return call(0x00940500, pgd(), etype, variant or 0) end
+function P:GetBestiaryEncounterCount(etype, variant) return call(0x00940620, pgd(), etype, variant or 0) end
 -- the counters are an array of ints at +0x2bc (asm: IncreaseEventCounter reads
 -- its counter with `mov edi, [esi + ebx*4 + 0x2bc]` at 0x00929b68 and stores the
 -- sum back with `mov [esi + ebx*4 + 0x2bc], eax` at 0x00929b7d; it does neither

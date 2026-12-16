@@ -153,7 +153,76 @@ static void tail_aligned(CpuState *c, uint32_t n) {
     c->ESP = c->EBP; c->EBP = pop32(c); c->ESP = c->EBX; c->EBX = pop32(c); ret_n(c, n);
 }
 
-int isaac_eh_tail(uint32_t cont, CpuState *c) { (void)cont; (void)c; return 0; }
+int isaac_eh_tail(uint32_t cont, CpuState *c) {
+    /* Catch-block exit continuations outside the lifted switch in J514 (14 of
+     * the 73 SEH_CATCH_CONTINUATIONS entries omitted from dispatch_tbl.c). */
+    switch (cont) {
+    case 0x0086d4d5u:
+        c->EAX = (c->EAX & 0xFFFFFF00u) | (uint32_t)isaac_r8(c->EBP - 0x12u);
+        fs0_restore(c); tail_plain(c, 0x1cu); return 1;
+    case 0x0086e3dcu:
+        c->EBX = isaac_r32(c->EBP - 0x14u);
+        fs0_restore(c); tail_aligned(c, 0x1cu); return 1;
+    case 0x0086e523u:
+        c->EBX = isaac_r32(c->EBP + 8u);
+        c->EAX = c->EBX;
+        fs0_restore(c); tail_plain(c, 4u); return 1;
+    case 0x0086e681u: {
+        uint32_t b = (uint32_t)isaac_r8(c->EBP - 0x11u);
+        c->EBX = (c->EBX & 0xFFFF00FFu) | (b << 8);
+        c->EAX = (c->EAX & 0xFFFFFF00u) | b;
+        fs0_restore(c); tail_plain(c, 0x10u); return 1;
+    }
+    case 0x0086e7d8u: {
+        uint32_t b = (uint32_t)isaac_r8(c->EBP - 0x11u);
+        c->EBX = (c->EBX & 0xFFFFFF00u) | b;
+        c->EAX = (c->EAX & 0xFFFFFF00u) | b;
+        fs0_restore(c); tail_plain(c, 0x10u); return 1;
+    }
+    case 0x0086ed8fu:
+        c->EBX = isaac_r32(c->EBP + 0xcu);
+        c->EAX = c->EBX;
+        fs0_restore(c); tail_plain(c, 0x14u); return 1;
+    case 0x0086ef22u: {
+        uint32_t ref = isaac_r32(c->EBP - 0x20u);
+        uint32_t L   = isaac_r32(c->EBP - 0x24u);
+        uint32_t out = isaac_r32(c->EBP + 8u);
+        if (ref != 0xFFFFFFFFu || !isaac_is_guest_va(out) || !isaac_is_guest_va(out + 7u))
+            return 0;
+        isaac_w32(out, L);
+        isaac_w32(out + 4u, 0xFFFFFFFFu);
+        c->EAX = out;
+        fs0_restore(c); tail_plain(c, 8u); return 1;
+    }
+    case 0x0086f197u:
+        c->EDI = isaac_r32(c->EBP - 0x3cu);
+        c->EAX = c->EDI;
+        fs0_restore(c); tail_plain(c, 0x10u); return 1;
+    case 0x0086f559u:
+        c->EBX = isaac_r32(c->EBP - 0x14u);
+        c->ESI = isaac_r32(c->EBP - 0x1cu);
+        c->EAX = c->ESI;
+        fs0_restore(c); tail_aligned(c, 8u); return 1;
+    case 0x0086f714u:
+    case 0x0086f8feu:
+        c->EBX = isaac_r32(c->EBP - 0x14u);
+        c->EAX = c->EBX;
+        fs0_restore(c); tail_plain(c, 8u); return 1;
+    case 0x0086fa44u:
+        c->EBX = isaac_r32(c->EBP - 0x14u);
+        c->EAX = c->EBX;
+        fs0_restore(c); tail_plain(c, 0xcu); return 1;
+    case 0x0086fb93u:
+        c->EBX = isaac_r32(c->EBP - 0x14u);
+        c->EAX = c->EBX;
+        fs0_restore(c); tail_plain(c, 0x10u); return 1;
+    case 0x00870309u:
+        c->EAX = (c->EAX & 0xFFFFFF00u) | (uint32_t)isaac_r8(c->EBP - 0x16u);
+        fs0_restore(c); tail_plain(c, 0x14u); return 1;
+    default:
+        return 0;
+    }
+}
 
 static int lifted_entry(uint32_t va) {
     for (uint32_t i = 0; i < g_ndispatch; ++i) if (g_dva[i] == va) return 1;

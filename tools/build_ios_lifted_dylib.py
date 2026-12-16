@@ -15,7 +15,15 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("E:/IsaacIOS")
+from patch_lifted_v19720 import (
+    patch_game_language,
+    patch_lua_getclass,
+    patch_rgon_forward_decls,
+    patch_sprite_paths,
+    patch_zh_localization_j514,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
 LLVM_BIN = Path("E:/LLVM/bin")
 CLANG = LLVM_BIN / "clang.exe"
 LD64_LLD = LLVM_BIN / "ld64.lld.exe"
@@ -86,7 +94,7 @@ def compile_one(src: Path, obj: Path, flags: list[str]) -> tuple[Path, int, str]
     if obj.exists() and obj.stat().st_mtime >= src.stat().st_mtime:
         return (src, 0, "cached")
     cmd = [str(CLANG), *flags, "-c", str(src), "-o", str(obj)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     return (src, r.returncode, r.stderr)
 
 
@@ -120,10 +128,15 @@ def main() -> int:
         f"-I{HOST_INC.as_posix()}",
         f"-I{GU_DIR.as_posix()}",
     ]
-    lifted_flags = ["-O1", *base_flags]
+    lifted_flags = ["-O2", "-DRECOMP_CALL_IC=1", *base_flags]
     glue_flags = ["-O2", *base_flags]
 
     jobs: list[tuple[Path, Path, list[str]]] = []
+    patch_rgon_forward_decls(GU_DIR)
+    patch_sprite_paths(GU_DIR)
+    patch_game_language(GU_DIR)
+    patch_lua_getclass(GU_DIR)
+    patch_zh_localization_j514(GU_DIR)
     lifted_tus = sorted(GU_DIR.glob("lifted_*.c"))
     for src in lifted_tus:
         jobs.append((src, OBJ_DIR / f"{src.stem}.o", lifted_flags))
@@ -188,7 +201,7 @@ def main() -> int:
     ]
     print(f"[link] Linking {out_dylib} via ld64.lld (-adhoc_codesign)...")
     t_link = time.time()
-    r = subprocess.run(link_cmd, capture_output=True, text=True)
+    r = subprocess.run(link_cmd, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         print("[FAIL] ld64.lld link failed:", file=sys.stderr)
         print(r.stderr[:4000], file=sys.stderr)
@@ -288,11 +301,14 @@ def main() -> int:
     # Verify Mach-O headers & exports
     v = subprocess.run(
         [str(LLVM_READOBJ), "--file-header", "--macho-version-min", "--needed-libs", str(out_dylib)],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8", errors="replace", check=True,
     )
     print("=== Mach-O Verification ===")
     print(v.stdout.strip())
-    nm_out = subprocess.run([str(LLVM_NM), "-gU", str(out_dylib)], capture_output=True, text=True).stdout
+    nm_out = subprocess.run(
+        [str(LLVM_NM), "-gU", str(out_dylib)],
+        capture_output=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout
     has_reg = "_isaac_lifted_module_register" in nm_out
     print(f"Export _isaac_lifted_module_register: {'OK' if has_reg else 'MISSING!'}")
     return 0 if has_reg else 1

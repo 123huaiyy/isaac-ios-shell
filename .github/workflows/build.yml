@@ -25,10 +25,12 @@ jobs:
           chmod +x scripts/test_autocompat_host.sh scripts/build_ios.sh
           bash scripts/test_autocompat_host.sh
 
-      - name: Check frame statistics and Lua mod paths
+      - name: Check frame statistics, Lua mod paths, and audio backend hooks
         run: |
           clang -std=c11 -Wall -Wextra -Werror -Iruntime/host/include tests/host_stability_tests.c -o "$RUNNER_TEMP/isaac-host-stability"
           "$RUNNER_TEMP/isaac-host-stability"
+          clang -std=c11 -Wall -Wextra -Werror -Iruntime/compat_include -Iruntime/host/include tests/host_audio_tests.c runtime/host/src/host_audio.c -lm -o "$RUNNER_TEMP/isaac-host-audio"
+          "$RUNNER_TEMP/isaac-host-audio"
 
       - name: Build arm64 iOS 16+ shell IPA & .tbd cross-link stubs
         run: |

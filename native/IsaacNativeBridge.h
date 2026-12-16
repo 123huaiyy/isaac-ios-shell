@@ -23,6 +23,8 @@ bool isaac_bridge_load_lifted_dylib(const char *dylib_path, char *err_buf, int e
 void isaac_bridge_attach_gl_layer(void *caeagl_layer);
 void isaac_bridge_mark_surface_dirty(void);
 void isaac_bridge_set_target_fps(int fps);
+void isaac_bridge_set_safe_insets(float left_ratio, float right_ratio, float top_ratio, float bottom_ratio);
+void isaac_bridge_set_hud_pad(bool enabled, float extra_px);
 
 // Starts the statically recompiled Repentance+ v1.9.7.20 engine on a dedicated background thread
 bool isaac_bridge_start_engine(const char *segs_path,
@@ -36,9 +38,14 @@ int  isaac_bridge_frame_count(void);
 uint64_t isaac_bridge_presented_frame_count(void);
 int  isaac_bridge_get_boot_stage(char *out_buf, int out_cap);
 
-// Input bridge (Virtual touch buttons/sticks + keyboard + GCController slots 0..3)
+// Input bridge (Virtual touch buttons/sticks + keyboard + mouse/screen-tap + GCController slots 0..3)
 void isaac_bridge_set_key(int vk, bool down);
 void isaac_bridge_tap_key(int vk, int hold_ms);
+void isaac_bridge_pulse_key(int vk);
+void isaac_bridge_mouse_move_norm(double nx, double ny);
+void isaac_bridge_mouse_button(int button, bool down);
+int  isaac_bridge_get_menu_state(void);
+void isaac_bridge_screen_tap(double nx, double ny, int phase);
 void isaac_bridge_set_touch_pad(uint16_t buttons, uint8_t lt, uint8_t rt,
                                 int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 void isaac_bridge_start_controller_monitor(void);

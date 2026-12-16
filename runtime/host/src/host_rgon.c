@@ -559,6 +559,39 @@ static int l_env(lua_State *L) {
     return 1;
 }
 
+extern void isaac_guest_set_lua_menu_open(int open);
+extern int  isaac_native_pop_canvas_tap(double *nx_out, double *ny_out);
+extern void isaac_native_pulse_key(int vk);
+extern void isaac_native_schedule_steps(int vk, int count);
+
+static int l_set_menu_open(lua_State *L) {
+    isaac_guest_set_lua_menu_open(lua_toboolean(L, 1));
+    return 0;
+}
+
+static int l_pop_canvas_tap(lua_State *L) {
+    double nx = 0.0, ny = 0.0;
+    if (isaac_native_pop_canvas_tap(&nx, &ny)) {
+        lua_pushnumber(L, nx);
+        lua_pushnumber(L, ny);
+        return 2;
+    }
+    return 0;
+}
+
+static int l_pulse_key(lua_State *L) {
+    int vk = (int)luaL_checkinteger(L, 1);
+    isaac_native_pulse_key(vk);
+    return 0;
+}
+
+static int l_schedule_steps(lua_State *L) {
+    int vk = (int)luaL_checkinteger(L, 1);
+    int cnt = (int)luaL_checkinteger(L, 2);
+    isaac_native_schedule_steps(vk, cnt);
+    return 0;
+}
+
 static const luaL_Reg BRIDGE[] = {
     {"ptr", l_ptr}, {"ud", l_ud},
     {"r8", l_r8}, {"r16", l_r16}, {"r32", l_r32}, {"ri32", l_ri32}, {"rf32", l_rf32}, {"rf64", l_rf64},
@@ -567,7 +600,8 @@ static const luaL_Reg BRIDGE[] = {
     {"alloc", l_alloc}, {"free", l_free}, {"call", l_call}, {"cfn", l_cfn}, {"obj", l_obj}, {"vec_at", l_vec_at},
     {"hook", l_hook}, {"hook_filter", l_hook_filter}, {"hook_post_if_kept", l_hook_post_if_kept},
     {"gate", l_gate}, {"log", l_log}, {"load", l_load}, {"env", l_env}, {"xmm", l_xmm}, {"registry", l_registry},
-    {"reg", l_reg},
+    {"reg", l_reg}, {"set_menu_open", l_set_menu_open}, {"pop_canvas_tap", l_pop_canvas_tap},
+    {"pulse_key", l_pulse_key}, {"schedule_steps", l_schedule_steps},
     {NULL, NULL},
 };
 

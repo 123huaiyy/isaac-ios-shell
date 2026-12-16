@@ -18,8 +18,10 @@ from pathlib import Path
 
 from patch_lifted_v19720 import (
     patch_game_language,
+    patch_hud_safe_area_j514,
     patch_lua_getclass,
     patch_rgon_forward_decls,
+    patch_skip_archive_verify_j514,
     patch_sprite_paths,
     patch_zh_localization_j514,
 )
@@ -178,6 +180,8 @@ def main():
     patch_game_language(GU_DIR)
     patch_lua_getclass(GU_DIR)
     patch_zh_localization_j514(GU_DIR)
+    patch_hud_safe_area_j514(GU_DIR)
+    patch_skip_archive_verify_j514(GU_DIR)
     lift_files = sorted(GU_DIR.glob("lifted_*.c")) + [GU_DIR / "dispatch_tbl.c"]
     lift_flags = [
         "-O2", "-std=gnu11", "-w",

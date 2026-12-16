@@ -285,6 +285,132 @@ def patch_zh_localization_j514(lift_dir: Path) -> None:
         break
 
 
+def patch_hud_safe_area_j514(lift_dir: Path) -> None:
+    """Shift corner HUD & Minimap panels inside safe areas (zero black bars) and track active menus."""
+    fn_target = "void sub_009bf9f0(CpuState *restrict s) {"
+    matches = [path for path in sorted(lift_dir.glob("lifted_*.c"))
+               if fn_target.encode("ascii") in path.read_bytes()]
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected 1 sub_009bf9f0 in {lift_dir}, found {len(matches)}")
+    source = matches[0]
+    txt = source.read_text(encoding="utf-8")
+    changed = False
+
+    marker_hud = "/* LIFT-PATCH wrap 0x009bf9f0: safe-area HUD panel offsets */"
+    if marker_hud not in txt:
+        if txt.count(fn_target) != 1:
+            raise RuntimeError(f"Unexpected sub_009bf9f0 occurrences in {source.name}")
+        wrapper = (
+            "static void sub_009bf9f0__lifted(CpuState *restrict s);\n\n"
+            "void sub_009bf9f0(CpuState *restrict s) {\n"
+            f"  {marker_hud}\n"
+            "  extern void isaac_hud_apply_corner_shifts(CpuState *restrict, uint32_t);\n"
+            "  RECOMP_VA(0x9bf9f0u);\n"
+            "  if (g_reentry_eip) { sub_009bf9f0__lifted(s); return; }\n"
+            "  const uint32_t hud_va = s->ECX;\n"
+            "  sub_009bf9f0__lifted(s);\n"
+            "  isaac_hud_apply_corner_shifts(s, hud_va);\n"
+            "}\n\n"
+            "static void sub_009bf9f0__lifted(CpuState *restrict s) {"
+        )
+        txt = txt.replace(fn_target, wrapper, 1)
+        changed = True
+
+    replacements = [
+        (
+            "/* LIFT-PATCH 0x009a5c46: minimap safe-area shift */",
+            "  RECOMP_VA(0x9a5c3eu);\n"
+            "  recomp_wr32(&s->ZMM1[0], recomp_fmul_f32(recomp_rd32(&s->ZMM1[0]), MEMR32(0xbcffdcu)));\n"
+            "  RECOMP_VA(0x9a5c46u);",
+            "  RECOMP_VA(0x9a5c3eu);\n"
+            "  recomp_wr32(&s->ZMM1[0], recomp_fmul_f32(recomp_rd32(&s->ZMM1[0]), MEMR32(0xbcffdcu)));\n"
+            "  /* LIFT-PATCH 0x009a5c46: minimap safe-area shift */\n"
+            "  { extern uint32_t isaac_hud_minimap_add_x_bits(uint32_t); extern uint32_t isaac_hud_minimap_add_y_bits(uint32_t); recomp_wr32(&s->ZMM2[0], isaac_hud_minimap_add_x_bits(recomp_rd32(&s->ZMM2[0]))); recomp_wr32(&s->ZMM1[0], isaac_hud_minimap_add_y_bits(recomp_rd32(&s->ZMM1[0]))); }\n"
+            "  RECOMP_VA(0x9a5c46u);",
+        ),
+        (
+            "/* LIFT-PATCH 0x009a69be: expanded minimap label safe-area X */",
+            "  RECOMP_VA(0x9a69beu);\n"
+            "  recomp_wr32(&s->ZMM3[0], recomp_fadd_f32(recomp_rd32(&s->ZMM3[0]), recomp_rd32(&s->ZMM1[0])));",
+            "  /* LIFT-PATCH 0x009a69be: expanded minimap label safe-area X */\n"
+            "  { extern uint32_t isaac_hud_minimap_add_x_bits(uint32_t); recomp_wr32(&s->ZMM1[0], isaac_hud_minimap_add_x_bits(recomp_rd32(&s->ZMM1[0]))); recomp_wr32(&s->ZMM0[0], isaac_hud_minimap_add_x_bits(recomp_rd32(&s->ZMM0[0]))); }\n"
+            "  RECOMP_VA(0x9a69beu);\n"
+            "  recomp_wr32(&s->ZMM3[0], recomp_fadd_f32(recomp_rd32(&s->ZMM3[0]), recomp_rd32(&s->ZMM1[0])));",
+        ),
+        (
+            "/* LIFT-PATCH 0x009a67ec: expanded minimap label safe-area Y */",
+            "  RECOMP_VA(0x9a67e4u);\n"
+            "  recomp_wr32(&s->ZMM0[0], recomp_fmul_f32(recomp_rd32(&s->ZMM0[0]), MEMR32(0xbd0004u)));\n"
+            "  RECOMP_VA(0x9a67ecu);",
+            "  RECOMP_VA(0x9a67e4u);\n"
+            "  recomp_wr32(&s->ZMM0[0], recomp_fmul_f32(recomp_rd32(&s->ZMM0[0]), MEMR32(0xbd0004u)));\n"
+            "  /* LIFT-PATCH 0x009a67ec: expanded minimap label safe-area Y */\n"
+            "  { extern uint32_t isaac_hud_minimap_add_y_bits(uint32_t); recomp_wr32(&s->ZMM0[0], isaac_hud_minimap_add_y_bits(recomp_rd32(&s->ZMM0[0]))); }\n"
+            "  RECOMP_VA(0x9a67ecu);",
+        ),
+        (
+            "/* LIFT-PATCH 0x009bb789: hud minimap frame safe-area shift */",
+            "  RECOMP_VA(0x9bb781u);\n"
+            "  recomp_wr32(&s->ZMM2[0], recomp_fmul_f32(recomp_rd32(&s->ZMM2[0]), MEMR32(0xbcfa90u)));\n"
+            "  RECOMP_VA(0x9bb789u);",
+            "  RECOMP_VA(0x9bb781u);\n"
+            "  recomp_wr32(&s->ZMM2[0], recomp_fmul_f32(recomp_rd32(&s->ZMM2[0]), MEMR32(0xbcfa90u)));\n"
+            "  /* LIFT-PATCH 0x009bb789: hud minimap frame safe-area shift */\n"
+            "  { extern uint32_t isaac_hud_minimap_add_x_bits(uint32_t); extern uint32_t isaac_hud_minimap_add_y_bits(uint32_t); recomp_wr32(&s->ZMM2[0], isaac_hud_minimap_add_x_bits(recomp_rd32(&s->ZMM2[0]))); recomp_wr32(&s->ZMM3[0], isaac_hud_minimap_add_y_bits(recomp_rd32(&s->ZMM3[0]))); }\n"
+            "  RECOMP_VA(0x9bb789u);",
+        ),
+        (
+            "/* LIFT-PATCH 0x009a153a: menu frame state tracker */",
+            "  EAX = uba00_4;\n"
+            "  RECOMP_VA(0x9a153au);",
+            "  EAX = uba00_4;\n"
+            "  /* LIFT-PATCH 0x009a153a: menu frame state tracker */\n"
+            "  { extern void isaac_note_menu_frame(uint32_t); isaac_note_menu_frame(EAX); }\n"
+            "  RECOMP_VA(0x9a153au);",
+        ),
+    ]
+    for marker, old, new in replacements:
+        if marker in txt:
+            continue
+        if txt.count(old) != 1:
+            raise RuntimeError(f"Expected 1 occurrence for {marker} in {source.name}, got {txt.count(old)}")
+        txt = txt.replace(old, new, 1)
+        changed = True
+
+    if changed:
+        source.write_text(txt, encoding="utf-8", newline="\n")
+        print(f"[lift] Applied J514 safe-area HUD & menu tracking patches to {source.name}", flush=True)
+
+
+def patch_skip_archive_verify_j514(lift_dir: Path) -> None:
+    """Skip J514 1.5 GiB per-entry archive checksum pass on mount unless ISAAC_ARCHIVE_VERIFY=1."""
+    fn_target = "void sub_00a315d0(CpuState *restrict s) {"
+    matches = [path for path in sorted(lift_dir.glob("lifted_*.c"))
+               if fn_target.encode("ascii") in path.read_bytes()]
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected 1 sub_00a315d0 in {lift_dir}, found {len(matches)}")
+    source = matches[0]
+    txt = source.read_text(encoding="utf-8")
+    marker = "/* LIFT-PATCH 0x00a318ee: skip 1.5 GiB archive verify unless ISAAC_ARCHIVE_VERIFY=1 */"
+    if marker in txt:
+        return
+    old = (
+        "L_00a318ee: ;\n"
+        "  RECOMP_VA(0xa318eeu);"
+    )
+    new = (
+        "L_00a318ee: ;\n"
+        f"  {marker}\n"
+        "  { extern int isaac_archive_verify_on(void); if (!isaac_archive_verify_on()) { EDI = MEMR32((uint32_t)(EBP + ((uint32_t)0xfffff194u))); goto L_00a319e1; } }\n"
+        "  RECOMP_VA(0xa318eeu);"
+    )
+    if txt.count(old) != 1:
+        raise RuntimeError(f"Expected 1 L_00a318ee target in {source.name}, got {txt.count(old)}")
+    txt = txt.replace(old, new, 1)
+    source.write_text(txt, encoding="utf-8", newline="\n")
+    print(f"[lift] Applied J514 archive verify skip patch to {source.name}", flush=True)
+
+
 if __name__ == "__main__":
     gu_dir = Path(__file__).resolve().parents[1] / "work" / "v19720" / "lift" / "gu"
     patch_rgon_forward_decls(gu_dir)
@@ -292,3 +418,5 @@ if __name__ == "__main__":
     patch_game_language(gu_dir)
     patch_lua_getclass(gu_dir)
     patch_zh_localization_j514(gu_dir)
+    patch_hud_safe_area_j514(gu_dir)
+    patch_skip_archive_verify_j514(gu_dir)

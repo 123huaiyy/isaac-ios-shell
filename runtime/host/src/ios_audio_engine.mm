@@ -277,7 +277,7 @@ static AVAudioPCMBuffer *resample_stereo_to_48k(AVAudioPCMBuffer *src) {
     }
     AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:src.format toFormat:dstFmt];
     if (!conv) return nil;
-    conv.primeMethod = AVAudioPrimerMethod_None;
+    conv.primeMethod = AVAudioConverterPrimeMethod_None;
     double ratio = kIsaacAudioSampleRate / src.format.sampleRate;
     AVAudioFrameCount outFrames = (AVAudioFrameCount)std::ceil((double)src.frameLength * ratio) + 64u;
     AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:dstFmt frameCapacity:outFrames];

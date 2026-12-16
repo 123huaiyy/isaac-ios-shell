@@ -63,42 +63,57 @@ public final class IsaacTouchInputState {
         pushPad()
     }
 
-    public func setAction(_ id: IsaacControlID, pressed: Bool) {
-        switch id {
-        case .bomb:
-            if pressed { buttons |= Self.xLB } else { buttons &= ~Self.xLB }
-            isaac_bridge_set_key(0x45, pressed) // E
-        case .activeItem:
-            lt = pressed ? 255 : 0
-            isaac_bridge_set_key(0x20, pressed) // VK_SPACE (Active Item + confirms all menus)
-        case .cardPill:
-            if pressed { buttons |= Self.xRB } else { buttons &= ~Self.xRB }
-            isaac_bridge_set_key(0x51, pressed) // Q
-        case .dropSwap:
-            rt = pressed ? 255 : 0
-            isaac_bridge_set_key(0xA2, pressed) // VK_LCONTROL
-        case .mapButton:
-            if pressed { buttons |= Self.xBack } else { buttons &= ~Self.xBack }
-            isaac_bridge_set_key(0x09, pressed) // VK_TAB
-        case .pauseButton:
-            if pressed { buttons |= Self.xStart } else { buttons &= ~Self.xStart }
-            isaac_bridge_set_key(0x1B, pressed) // VK_ESCAPE
-        case .itemDesc:
-            isaac_bridge_set_key(0x71, pressed) // VK_F2 (Internal Item Descriptions)
-        case .quickRestart:
-            isaac_bridge_set_key(0x52, pressed) // VK_R (Quick Restart on hold)
-        default:
-            break
+    private var activeActions: [IsaacControlID: IsaacKeyBindAction] = [:]
+
+    private func recomputePadActions() {
+        var newButtons: UInt16 = buttons & ~(Self.xLB | Self.xRB | Self.xBack | Self.xStart | 0x3000)
+        var newLT: UInt8 = 0
+        var newRT: UInt8 = 0
+        for act in activeActions.values {
+            newButtons |= act.xinputButtonMask
+            if act.isLeftTrigger { newLT = 255 }
+            if act.isRightTrigger { newRT = 255 }
         }
+        buttons = newButtons
+        lt = newLT
+        rt = newRT
+    }
+
+    public func setAction(_ id: IsaacControlID, action: IsaacKeyBindAction? = nil, pressed: Bool) {
+        if pressed {
+            guard let act = action ?? id.defaultAction else { return }
+            if let prev = activeActions[id], prev != act {
+                isaac_bridge_set_key(prev.vkCode, false)
+            }
+            activeActions[id] = act
+            isaac_bridge_set_key(act.vkCode, true)
+        } else {
+            let act = activeActions.removeValue(forKey: id) ?? action ?? id.defaultAction
+            if let act {
+                let stillUsedByOther = activeActions.values.contains(where: { $0.vkCode == act.vkCode })
+                if !stillUsedByOther {
+                    isaac_bridge_set_key(act.vkCode, false)
+                }
+            }
+        }
+        recomputePadActions()
         pushPad()
     }
 
     public func releaseAll() {
         setMove(.zero)
         setShoot(.zero, fourWaySnap: false)
-        for id: IsaacControlID in [.bomb, .activeItem, .cardPill, .dropSwap, .mapButton, .pauseButton, .itemDesc, .quickRestart] {
+        for id in Array(activeActions.keys) {
             setAction(id, pressed: false)
         }
+        for id in IsaacControlID.allCases where !id.isStick {
+            if let act = IsaacGamepadLayoutStore.shared.resolvedAction(for: id) {
+                isaac_bridge_set_key(act.vkCode, false)
+            }
+        }
+        activeActions.removeAll()
+        recomputePadActions()
+        pushPad()
     }
 
     private func pushPad() {
@@ -137,6 +152,10 @@ private let kIsaacControlSpecs: [IsaacControlVisualSpec] = [
     IsaacControlVisualSpec(id: .pauseButton,  isStick: false, title: "暂停", symbol: "pause.fill",                 accent: .systemGray,   baseRadius: 21),
     IsaacControlVisualSpec(id: .itemDesc,     isStick: false, title: "图鉴", symbol: "book.closed.fill",           accent: .systemTeal,   baseRadius: 21),
     IsaacControlVisualSpec(id: .quickRestart, isStick: false, title: "重开", symbol: "arrow.clockwise",            accent: .systemRed,    baseRadius: 21),
+    IsaacControlVisualSpec(id: .modConfig,    isStick: false, title: "Mod配置", symbol: "slider.horizontal.3",     accent: .systemIndigo, baseRadius: 21),
+    IsaacControlVisualSpec(id: .custom1,      isStick: false, title: "DSS",  symbol: "scroll.fill",                accent: .systemMint,   baseRadius: 23),
+    IsaacControlVisualSpec(id: .custom2,      isStick: false, title: "控制台", symbol: "terminal.fill",            accent: .systemTeal,   baseRadius: 23),
+    IsaacControlVisualSpec(id: .custom3,      isStick: false, title: "J键",  symbol: "j.circle",                   accent: .systemOrange, baseRadius: 23),
 ]
 
 final class IsaacMultiTouchPadView: UIView {
@@ -146,6 +165,9 @@ final class IsaacMultiTouchPadView: UIView {
         let scale: Double
         let opacity: Double
         let hidden: Bool
+        let title: String
+        let symbol: String
+        let action: IsaacKeyBindAction?
     }
 
     var snapshots: [IsaacControlID: SlotSnapshot] = [:] {
@@ -245,7 +267,8 @@ final class IsaacMultiTouchPadView: UIView {
             } else {
                 haptic.impactOccurred(intensity: 0.55)
                 haptic.prepare()
-                IsaacTouchInputState.shared.setAction(spec.id, pressed: true)
+                let act = snapshots[spec.id]?.action ?? spec.id.defaultAction
+                IsaacTouchInputState.shared.setAction(spec.id, action: act, pressed: true)
             }
         }
         if changed { setNeedsDisplay() }
@@ -278,7 +301,8 @@ final class IsaacMultiTouchPadView: UIView {
                 stickKnobs[id] = .zero
                 IsaacTouchInputState.shared.setShoot(.zero, fourWaySnap: fourWayTearSnap)
             } else {
-                IsaacTouchInputState.shared.setAction(id, pressed: false)
+                let act = snapshots[id]?.action ?? id.defaultAction
+                IsaacTouchInputState.shared.setAction(id, action: act, pressed: false)
             }
         }
         if changed { setNeedsDisplay() }
@@ -366,15 +390,19 @@ final class IsaacMultiTouchPadView: UIView {
         ctx.setLineWidth(active ? 2.5 : 1.5)
         ctx.strokeEllipse(in: circleRect.insetBy(dx: 1, dy: 1))
 
+        let snap = snapshots[spec.id]
+        let labelText = snap?.title ?? spec.title
+        let symbolName = snap?.symbol ?? spec.symbol
+
         let diam = r * 2
         let symCfg = UIImage.SymbolConfiguration(pointSize: diam * 0.28, weight: .bold)
-        let symImg = UIImage(systemName: spec.symbol, withConfiguration: symCfg)?.withTintColor(.white, renderingMode: .alwaysOriginal)
+        let symImg = UIImage(systemName: symbolName, withConfiguration: symCfg)?.withTintColor(.white, renderingMode: .alwaysOriginal)
 
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: max(9, diam * 0.17), weight: .semibold),
             .foregroundColor: UIColor.white,
         ]
-        let ns = spec.title as NSString
+        let ns = labelText as NSString
         let tsz = ns.size(withAttributes: titleAttrs)
 
         if let img = symImg {
@@ -454,6 +482,121 @@ private struct IsaacSettingsTapObserver: UIViewRepresentable {
     func updateUIView(_ uiView: IsaacSettingsTapView, context: Context) { uiView.onTap = onTap }
 
     static func dismantleUIView(_ uiView: IsaacSettingsTapView, coordinator: ()) { uiView.detach() }
+}
+
+private final class IsaacScreenTapView: UIView {
+    var tapEnabled: Bool = true
+    private var activeTouch: UITouch?
+    private var startPoint: CGPoint = .zero
+    private var lastStepPoint: CGPoint = .zero
+    private var startTime: TimeInterval = 0
+    private var movedTooFarForTap: Bool = false
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        return tapEnabled
+    }
+
+    private func normalized(_ pt: CGPoint) -> (Double, Double) {
+        let w = max(1.0, bounds.width)
+        let h = max(1.0, bounds.height)
+        return (Double(min(max(0.0, pt.x / w), 1.0)),
+                Double(min(max(0.0, pt.y / h), 1.0)))
+    }
+
+    private func showTapRipple(at pt: CGPoint, color: UIColor) {
+        let r: CGFloat = 14
+        let v = UIView(frame: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+        v.isUserInteractionEnabled = false
+        v.layer.cornerRadius = r
+        v.layer.borderWidth = 2.0
+        v.layer.borderColor = color.withAlphaComponent(0.88).cgColor
+        v.backgroundColor = color.withAlphaComponent(0.20)
+        v.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
+        addSubview(v)
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+            v.transform = CGAffineTransform(scaleX: 1.5, y: 1.5)
+            v.alpha = 0
+        } completion: { _ in
+            v.removeFromSuperview()
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard tapEnabled else { return }
+        if (event?.allTouches?.count ?? 0) == 2 && isaac_bridge_get_menu_state() != 0 {
+            isaac_bridge_screen_tap(0.5, 0.5, 5)
+        }
+        guard activeTouch == nil, let t = touches.first else { return }
+        activeTouch = t
+        let pt = t.location(in: self)
+        startPoint = pt
+        lastStepPoint = pt
+        startTime = t.timestamp
+        movedTooFarForTap = false
+        let (nx, ny) = normalized(pt)
+        isaac_bridge_mouse_move_norm(nx, ny)
+        isaac_bridge_mouse_button(0, true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = activeTouch, touches.contains(t) else { return }
+        let pt = t.location(in: self)
+        let (nx, ny) = normalized(pt)
+        isaac_bridge_mouse_move_norm(nx, ny)
+
+        if hypot(pt.x - startPoint.x, pt.y - startPoint.y) > 15.0 {
+            movedTooFarForTap = true
+        }
+        if isaac_bridge_get_menu_state() != 0 {
+            let dy = pt.y - lastStepPoint.y
+            let dx = pt.x - lastStepPoint.x
+            if abs(dy) >= 26.0 && abs(dy) >= abs(dx) {
+                isaac_bridge_screen_tap(nx, ny, dy < 0 ? 1 : 2)
+                lastStepPoint = pt
+            } else if abs(dx) >= 32.0 && abs(dx) > abs(dy) {
+                isaac_bridge_screen_tap(nx, ny, dx < 0 ? 3 : 4)
+                lastStepPoint = pt
+            }
+        }
+    }
+
+    private func endActive(_ touches: Set<UITouch>, cancelled: Bool) {
+        guard let t = activeTouch, touches.contains(t) else { return }
+        let pt = t.location(in: self)
+        let (nx, ny) = normalized(pt)
+        activeTouch = nil
+        isaac_bridge_mouse_move_norm(nx, ny)
+        isaac_bridge_mouse_button(0, false)
+        if !cancelled && !movedTooFarForTap && (t.timestamp - startTime) < 0.50 {
+            let inMenu = isaac_bridge_get_menu_state() != 0
+            showTapRipple(at: pt, color: inMenu ? .systemYellow : UIColor.white.withAlphaComponent(0.65))
+            isaac_bridge_screen_tap(nx, ny, 0)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endActive(touches, cancelled: false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endActive(touches, cancelled: true)
+    }
+}
+
+private struct IsaacScreenTapRepresentable: UIViewRepresentable {
+    let tapEnabled: Bool
+
+    func makeUIView(context: Context) -> IsaacScreenTapView {
+        let v = IsaacScreenTapView(frame: .zero)
+        v.backgroundColor = .clear
+        v.isMultipleTouchEnabled = true
+        v.tapEnabled = tapEnabled
+        return v
+    }
+
+    func updateUIView(_ uiView: IsaacScreenTapView, context: Context) {
+        uiView.tapEnabled = tapEnabled
+    }
 }
 
 // MARK: - SwiftUI Edit-Mode Previews (used only while repositioning/resizing controls)
@@ -567,7 +710,17 @@ public struct IsaacTouchOverlayView: View {
         var map: [IsaacControlID: IsaacMultiTouchPadView.SlotSnapshot] = [:]
         for id in IsaacControlID.allCases {
             let c = layout.config(for: id)
-            map[id] = IsaacMultiTouchPadView.SlotSnapshot(x: c.x, y: c.y, scale: c.scale, opacity: c.opacity, hidden: c.hidden)
+            let act = layout.resolvedAction(for: id)
+            map[id] = IsaacMultiTouchPadView.SlotSnapshot(
+                x: c.x,
+                y: c.y,
+                scale: c.scale,
+                opacity: c.opacity,
+                hidden: c.hidden,
+                title: act?.shortTitle ?? id.displayName,
+                symbol: act?.symbolName ?? "circle.fill",
+                action: act
+            )
         }
         return map
     }
@@ -575,6 +728,11 @@ public struct IsaacTouchOverlayView: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack {
+                if !editMode {
+                    IsaacScreenTapRepresentable(tapEnabled: layout.screenTapSelectEnabled)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+
                 if shouldShowTouchControls {
                     if editMode {
                         ForEach(IsaacControlID.allCases) { id in
@@ -593,12 +751,39 @@ public struct IsaacTouchOverlayView: View {
                 VStack {
                     if settingsOpen || editMode {
                         settingsToolbar
-                    } else if !layout.autoHideSettings || gearRevealed {
-                        HStack {
+                    } else {
+                        HStack(spacing: 8) {
                             Spacer()
-                            capsuleButton(icon: "gearshape.fill", label: "设置") {
-                                hideGear()
-                                settingsOpen = true
+                            if hasPhysicalPad {
+                                let keysShown = layout.overlayVisible && !layout.autoHideWithController
+                                Button {
+                                    if keysShown {
+                                        layout.autoHideWithController = true
+                                    } else {
+                                        layout.overlayVisible = true
+                                        layout.autoHideWithController = false
+                                    }
+                                    layout.save()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: keysShown ? "hand.tap.fill" : "hand.tap")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(keysShown ? "虚拟键:开" : "虚拟键:关")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    .foregroundColor(keysShown ? .black : .white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(keysShown ? Color.yellow.opacity(0.90) : Color.black.opacity(0.52))
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+                                }
+                            }
+                            if !layout.autoHideSettings || gearRevealed {
+                                capsuleButton(icon: "gearshape.fill", label: "设置") {
+                                    hideGear()
+                                    settingsOpen = true
+                                }
                             }
                         }
                         .padding(8)
@@ -622,7 +807,10 @@ public struct IsaacTouchOverlayView: View {
                 IsaacFPSView().padding(8)
             }
         }
-        .onAppear { updatePhysicalController() }
+        .onAppear {
+            updatePhysicalController()
+            layout.syncNativeHUDSettings()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in updatePhysicalController() }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in updatePhysicalController() }
         .onChange(of: editMode) { editing in
@@ -650,9 +838,33 @@ public struct IsaacTouchOverlayView: View {
                         .toggleStyle(.button)
                         .font(.caption)
                 }
-                capsuleButton(icon: layout.overlayVisible ? "gamecontroller.fill" : "gamecontroller", label: layout.overlayVisible ? "隐藏键位" : "显示键位") {
-                    layout.overlayVisible.toggle()
+                capsuleButton(icon: shouldShowTouchControls ? "gamecontroller.fill" : "gamecontroller",
+                              label: shouldShowTouchControls ? "隐藏键位" : "显示键位") {
+                    if !shouldShowTouchControls {
+                        layout.overlayVisible = true
+                        if hasPhysicalPad { layout.autoHideWithController = false }
+                    } else {
+                        layout.overlayVisible = false
+                    }
                     layout.save()
+                }
+                Toggle("连手柄隐键", isOn: $layout.autoHideWithController)
+                    .toggleStyle(.button)
+                    .font(.caption)
+                    .onChange(of: layout.autoHideWithController) { _ in layout.save() }
+                Toggle("屏幕直点", isOn: $layout.screenTapSelectEnabled)
+                    .toggleStyle(.button)
+                    .font(.caption)
+                    .onChange(of: layout.screenTapSelectEnabled) { _ in layout.save() }
+                Toggle("防灵动岛", isOn: $layout.hudSafeInsetEnabled)
+                    .toggleStyle(.button)
+                    .font(.caption)
+                    .onChange(of: layout.hudSafeInsetEnabled) { _ in layout.save() }
+                capsuleButton(icon: "slider.horizontal.3", label: "Mod配置(L)") {
+                    isaac_bridge_tap_key(0x4C, 90)
+                }
+                capsuleButton(icon: "scroll.fill", label: "DSS(C)") {
+                    isaac_bridge_tap_key(0x43, 90)
                 }
                 capsuleButton(icon: "wrench.and.screwdriver.fill", label: "Mod适配") {
                     onOpenMods()
@@ -663,7 +875,7 @@ public struct IsaacTouchOverlayView: View {
                 capsuleButton(icon: "person.2.wave.2.fill", label: "联机") {
                     onOpenCoop()
                 }
-                capsuleButton(icon: "slider.horizontal.3", label: editMode ? "完成布局" : "调键位") {
+                capsuleButton(icon: "keyboard", label: editMode ? "完成布局" : "调键位") {
                     editMode.toggle()
                     if !editMode { selectedSlot = nil }
                 }
@@ -737,50 +949,102 @@ public struct IsaacTouchOverlayView: View {
     }
 
     private var editToolbar: some View {
-        HStack(spacing: 12) {
-            Text(selectedSlot?.displayName ?? "拖动任意按钮调整位置")
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                Text(selectedSlot?.displayName ?? "点击或拖动任意按钮")
+                    .font(.caption.bold())
+                    .foregroundColor(.yellow)
+                if let sel = selectedSlot {
+                    if !sel.isStick {
+                        let currentAct = layout.resolvedAction(for: sel)
+                        Menu {
+                            ForEach(IsaacKeyBindAction.allCases) { act in
+                                Button {
+                                    layout.updateBoundAction(sel, action: act)
+                                } label: {
+                                    if currentAct == act {
+                                        Label(act.menuDisplayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(act.menuDisplayName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "keyboard")
+                                Text("改键:\(currentAct?.shortTitle ?? "默认")")
+                            }
+                            .font(.caption.bold())
+                            .foregroundColor(.cyan)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                    }
+                    Text("大小")
+                        .font(.caption)
+                        .foregroundColor(.white)
+                    Slider(value: Binding(
+                        get: { layout.config(for: sel).scale },
+                        set: { layout.updateScale(sel, scale: $0) }
+                    ), in: 0.65...1.50)
+                    .frame(width: 96)
+                    Text("透明度").font(.caption)
+                    Slider(value: Binding(
+                        get: { layout.config(for: sel).opacity },
+                        set: { layout.updateOpacity(sel, opacity: $0) }
+                    ), in: 0.10...1.0)
+                    .frame(width: 80)
+                    Toggle("显示", isOn: Binding(
+                        get: { !layout.config(for: sel).hidden },
+                        set: { layout.updateHidden(sel, hidden: !$0) }
+                    ))
+                    .toggleStyle(.button)
+                    .font(.caption)
+                }
+                Button("+自定义键") {
+                    if let cid = layout.revealNextCustomSlot() {
+                        selectedSlot = cid
+                    } else if let firstCustom = [IsaacControlID.custom1, .custom2, .custom3].first {
+                        selectedSlot = firstCustom
+                    }
+                }
                 .font(.caption.bold())
-                .foregroundColor(.yellow)
-            if let sel = selectedSlot {
-                Text("大小")
+                .foregroundColor(.green)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.12))
+                .clipShape(Capsule())
+
+                Text("整体透明")
                     .font(.caption)
                     .foregroundColor(.white)
-                Slider(value: Binding(
-                    get: { layout.config(for: sel).scale },
-                    set: { layout.updateScale(sel, scale: $0) }
-                ), in: 0.65...1.50)
-                .frame(width: 110)
-                Text("单键透明度").font(.caption)
-                Slider(value: Binding(
-                    get: { layout.config(for: sel).opacity },
-                    set: { layout.updateOpacity(sel, opacity: $0) }
-                ), in: 0.10...1.0)
-                .frame(width: 90)
-                Toggle("显示", isOn: Binding(
-                    get: { !layout.config(for: sel).hidden },
-                    set: { layout.updateHidden(sel, hidden: !$0) }
-                ))
-                .toggleStyle(.button)
-                .font(.caption)
+                Slider(value: $layout.globalOpacity, in: 0.25...1.0)
+                    .frame(width: 80)
+                    .onChange(of: layout.globalOpacity) { _ in layout.save() }
+
+                Text("HUD内缩")
+                    .font(.caption)
+                    .foregroundColor(.white)
+                Slider(value: $layout.hudSafeExtraPx, in: 0...36)
+                    .frame(width: 86)
+                    .onChange(of: layout.hudSafeExtraPx) { _ in layout.save() }
+
+                Toggle("4向吸附", isOn: $layout.fourWayTearSnap)
+                    .toggleStyle(.button)
+                    .font(.caption)
+                    .onChange(of: layout.fourWayTearSnap) { _ in layout.save() }
+                Button("重置默认") { layout.resetDefaults() }
+                    .font(.caption.bold())
+                    .foregroundColor(.orange)
             }
-            Text("整体透明度")
-                .font(.caption)
-                .foregroundColor(.white)
-            Slider(value: $layout.globalOpacity, in: 0.25...1.0)
-                .frame(width: 90)
-                .onChange(of: layout.globalOpacity) { _ in layout.save() }
-            Toggle("4向泪弹吸附", isOn: $layout.fourWayTearSnap)
-                .toggleStyle(.button)
-                .font(.caption)
-                .onChange(of: layout.fourWayTearSnap) { _ in layout.save() }
-            Button("重置默认") { layout.resetDefaults() }
-                .font(.caption.bold())
-                .foregroundColor(.orange)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.75))
+        .background(Color.black.opacity(0.78))
         .cornerRadius(12)
+        .padding(.horizontal, 8)
     }
 
     @ViewBuilder
@@ -788,13 +1052,16 @@ public struct IsaacTouchOverlayView: View {
         let cfg = layout.config(for: id)
         let pos = CGPoint(x: size.width * cfg.x, y: size.height * cfg.y)
         let sc = CGFloat(cfg.scale)
+        let act = layout.resolvedAction(for: id)
 
         Group {
             if let spec = kIsaacControlSpecs.first(where: { $0.id == id }) {
                 if spec.isStick {
                     IsaacJoystickPreview(label: spec.title, accent: Color(uiColor: spec.accent), radius: spec.baseRadius * sc)
                 } else {
-                    IsaacActionButtonPreview(title: spec.title, symbol: spec.symbol, accent: Color(uiColor: spec.accent),
+                    IsaacActionButtonPreview(title: act?.shortTitle ?? spec.title,
+                                             symbol: act?.symbolName ?? spec.symbol,
+                                             accent: Color(uiColor: spec.accent),
                                              diameter: spec.baseRadius * sc * 2)
                 }
             }

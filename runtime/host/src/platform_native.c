@@ -361,18 +361,227 @@ static int native_disk_read(const char *src, uint8_t *dst, uint32_t len) {
 static int native_disk_pread(const char *src, uint8_t *dst, uint32_t off, uint32_t len) {
     const char *hp = vmap_find(src);
     if (!hp) hp = src;
+#define ISAAC_PREAD_CACHE_CAP 16u
+#define ISAAC_PREAD_BLK_SHIFT 17u                     /* 128 KiB aligned blocks */
+#define ISAAC_PREAD_BLK_SIZE  (1u << ISAAC_PREAD_BLK_SHIFT)
+#define ISAAC_PREAD_BLK_SLOTS 64u                     /* 8 MiB shared archive read-ahead LRU */
+    if (len == 0u) return 0;
+
+    static struct {
+        const char *hp_ptr;
+        char hp[1024];
 #if defined(_WIN32)
-    FILE *f = fopen(hp, "rb");
-    if (!f) return -1;
-    if (_fseeki64(f, (int64_t)off, SEEK_SET) != 0) { fclose(f); return -1; }
-    size_t got = fread(dst, 1, len, f);
-    fclose(f);
+        HANDLE handle;
+#else
+        int fd;
+#endif
+        uint64_t stamp;
+    } s_fd_cache[ISAAC_PREAD_CACHE_CAP];
+    static struct {
+        uint8_t *data;
+        const char *hp_ptr;
+        uint32_t blk_idx;
+        uint32_t valid;
+        uint64_t stamp;
+        char hp[256];
+    } s_blk[ISAAC_PREAD_BLK_SLOTS];
+    static uint64_t s_fd_clock = 0;
+    static uint64_t s_blk_clock = 0;
+    static int s_fd_inited = 0;
+#if !defined(_WIN32)
+    static pthread_mutex_t s_fd_mtx = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&s_fd_mtx);
+#endif
+    if (!s_fd_inited) {
+        for (unsigned i = 0; i < ISAAC_PREAD_CACHE_CAP; ++i) {
+#if defined(_WIN32)
+            s_fd_cache[i].handle = INVALID_HANDLE_VALUE;
+#else
+            s_fd_cache[i].fd = -1;
+#endif
+        }
+        s_fd_inited = 1;
+    }
+
+    /* Fast path: serve <= 128 KiB reads out of shared 8 MiB LRU block cache */
+    if (len <= ISAAC_PREAD_BLK_SIZE && strlen(hp) < sizeof(s_blk[0].hp)) {
+        uint32_t done = 0u;
+        int cache_ok = 1;
+        while (done < len) {
+            uint32_t cur_off = off + done;
+            uint32_t bidx = cur_off >> ISAAC_PREAD_BLK_SHIFT;
+            uint32_t bin  = cur_off & (ISAAC_PREAD_BLK_SIZE - 1u);
+            uint32_t want = ISAAC_PREAD_BLK_SIZE - bin;
+            if (want > len - done) want = len - done;
+
+            int hit = -1;
+            int free_slot = -1;
+            int lru_slot = 0;
+            uint64_t lru_st = UINT64_MAX;
+            for (unsigned i = 0; i < ISAAC_PREAD_BLK_SLOTS; ++i) {
+                if (s_blk[i].data && s_blk[i].blk_idx == bidx && s_blk[i].valid > 0u &&
+                    (s_blk[i].hp_ptr == hp || strcmp(s_blk[i].hp, hp) == 0)) {
+                    hit = (int)i;
+                    break;
+                }
+                if (!s_blk[i].data || s_blk[i].valid == 0u) {
+                    if (free_slot < 0) free_slot = (int)i;
+                } else if (s_blk[i].stamp < lru_st) {
+                    lru_st = s_blk[i].stamp;
+                    lru_slot = (int)i;
+                }
+            }
+            if (hit < 0) {
+                int slot = (free_slot >= 0) ? free_slot : lru_slot;
+                if (!s_blk[slot].data) {
+                    s_blk[slot].data = (uint8_t *)malloc(ISAAC_PREAD_BLK_SIZE);
+                }
+                if (!s_blk[slot].data) { cache_ok = 0; break; }
+
+                /* Ensure open handle in FD cache */
+                unsigned f_lru = 0;
+                uint64_t f_st = UINT64_MAX;
+                int found_fd = -1;
+                for (unsigned i = 0; i < ISAAC_PREAD_CACHE_CAP; ++i) {
+#if defined(_WIN32)
+                    int open_ok = (s_fd_cache[i].handle != INVALID_HANDLE_VALUE);
+#else
+                    int open_ok = (s_fd_cache[i].fd >= 0);
+#endif
+                    if (open_ok && (s_fd_cache[i].hp_ptr == hp || strcmp(s_fd_cache[i].hp, hp) == 0)) {
+                        found_fd = (int)i;
+                        break;
+                    }
+                    if (!open_ok) { f_lru = i; f_st = 0; }
+                    else if (s_fd_cache[i].stamp < f_st) { f_st = s_fd_cache[i].stamp; f_lru = i; }
+                }
+                if (found_fd < 0) {
+#if defined(_WIN32)
+                    HANDLE nfh = CreateFileA(hp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+                    if (nfh == INVALID_HANDLE_VALUE) { cache_ok = 0; break; }
+                    if (s_fd_cache[f_lru].handle != INVALID_HANDLE_VALUE) CloseHandle(s_fd_cache[f_lru].handle);
+                    s_fd_cache[f_lru].handle = nfh;
+#else
+                    int nfd = open(hp, O_RDONLY);
+                    if (nfd < 0) { cache_ok = 0; break; }
+                    if (s_fd_cache[f_lru].fd >= 0) close(s_fd_cache[f_lru].fd);
+                    s_fd_cache[f_lru].fd = nfd;
+#endif
+                    s_fd_cache[f_lru].hp_ptr = hp;
+                    snprintf(s_fd_cache[f_lru].hp, sizeof s_fd_cache[f_lru].hp, "%s", hp);
+                    found_fd = (int)f_lru;
+                }
+                s_fd_cache[found_fd].stamp = ++s_fd_clock;
+                uint32_t blk_off = bidx << ISAAC_PREAD_BLK_SHIFT;
+                uint32_t bgot = 0u;
+#if defined(_WIN32)
+                DWORD dgot = 0;
+                OVERLAPPED ov;
+                memset(&ov, 0, sizeof ov);
+                ov.Offset = blk_off;
+                if (!ReadFile(s_fd_cache[found_fd].handle, s_blk[slot].data, ISAAC_PREAD_BLK_SIZE, &dgot, &ov)) {
+                    if (GetLastError() != ERROR_HANDLE_EOF) { cache_ok = 0; break; }
+                }
+                bgot = (uint32_t)dgot;
+#else
+                ssize_t pgot = pread(s_fd_cache[found_fd].fd, s_blk[slot].data, ISAAC_PREAD_BLK_SIZE, (off_t)blk_off);
+                if (pgot < 0) { cache_ok = 0; break; }
+                bgot = (uint32_t)pgot;
+#endif
+                s_blk[slot].hp_ptr = hp;
+                snprintf(s_blk[slot].hp, sizeof s_blk[slot].hp, "%s", hp);
+                s_blk[slot].blk_idx = bidx;
+                s_blk[slot].valid = bgot;
+                hit = slot;
+                if (bgot == 0u) break;
+            }
+            s_blk[hit].stamp = ++s_blk_clock;
+            if (bin >= s_blk[hit].valid) break;
+            uint32_t avail = s_blk[hit].valid - bin;
+            uint32_t take = (avail < want) ? avail : want;
+            memcpy(dst + done, s_blk[hit].data + bin, take);
+            done += take;
+            if (take < want) break;
+        }
+        if (cache_ok) {
+#if !defined(_WIN32)
+            pthread_mutex_unlock(&s_fd_mtx);
+#endif
+            return done > 0u ? (int)done : -1;
+        }
+    }
+
+    /* Direct uncached read path for large (> 128 KiB) requests */
+#if defined(_WIN32)
+    HANDLE fh = INVALID_HANDLE_VALUE;
+    unsigned lru_idx = 0;
+    uint64_t lru_stamp = UINT64_MAX;
+    for (unsigned i = 0; i < ISAAC_PREAD_CACHE_CAP; ++i) {
+        if (s_fd_cache[i].handle != INVALID_HANDLE_VALUE &&
+            (s_fd_cache[i].hp_ptr == hp || strcmp(s_fd_cache[i].hp, hp) == 0)) {
+            fh = s_fd_cache[i].handle;
+            s_fd_cache[i].stamp = ++s_fd_clock;
+            break;
+        }
+        if (s_fd_cache[i].handle == INVALID_HANDLE_VALUE) {
+            lru_idx = i;
+            lru_stamp = 0;
+        } else if (s_fd_cache[i].stamp < lru_stamp) {
+            lru_stamp = s_fd_cache[i].stamp;
+            lru_idx = i;
+        }
+    }
+    if (fh == INVALID_HANDLE_VALUE) {
+        fh = CreateFileA(hp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+        if (fh == INVALID_HANDLE_VALUE) return -1;
+        if (s_fd_cache[lru_idx].handle != INVALID_HANDLE_VALUE) CloseHandle(s_fd_cache[lru_idx].handle);
+        s_fd_cache[lru_idx].handle = fh;
+        s_fd_cache[lru_idx].hp_ptr = hp;
+        snprintf(s_fd_cache[lru_idx].hp, sizeof s_fd_cache[lru_idx].hp, "%s", hp);
+        s_fd_cache[lru_idx].stamp = ++s_fd_clock;
+    }
+    DWORD got = 0;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    ov.Offset = off;
+    if (!ReadFile(fh, dst, len, &got, &ov)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_HANDLE_EOF) return (int)got;
+        return -1;
+    }
     return (int)got;
 #else
-    int fd = open(hp, O_RDONLY);
-    if (fd < 0) return -1;
+    int fd = -1;
+    unsigned lru_idx = 0;
+    uint64_t lru_stamp = UINT64_MAX;
+    for (unsigned i = 0; i < ISAAC_PREAD_CACHE_CAP; ++i) {
+        if (s_fd_cache[i].fd >= 0 &&
+            (s_fd_cache[i].hp_ptr == hp || strcmp(s_fd_cache[i].hp, hp) == 0)) {
+            fd = s_fd_cache[i].fd;
+            s_fd_cache[i].stamp = ++s_fd_clock;
+            break;
+        }
+        if (s_fd_cache[i].fd < 0) {
+            lru_idx = i;
+            lru_stamp = 0;
+        } else if (s_fd_cache[i].stamp < lru_stamp) {
+            lru_stamp = s_fd_cache[i].stamp;
+            lru_idx = i;
+        }
+    }
+    if (fd < 0) {
+        fd = open(hp, O_RDONLY);
+        if (fd < 0) { pthread_mutex_unlock(&s_fd_mtx); return -1; }
+        if (s_fd_cache[lru_idx].fd >= 0) close(s_fd_cache[lru_idx].fd);
+        s_fd_cache[lru_idx].fd = fd;
+        s_fd_cache[lru_idx].hp_ptr = hp;
+        snprintf(s_fd_cache[lru_idx].hp, sizeof s_fd_cache[lru_idx].hp, "%s", hp);
+        s_fd_cache[lru_idx].stamp = ++s_fd_clock;
+    }
     ssize_t got = pread(fd, dst, len, (off_t)off);
-    close(fd);
+    pthread_mutex_unlock(&s_fd_mtx);
     return got >= 0 ? (int)got : -1;
 #endif
 }
@@ -612,6 +821,33 @@ static double   g_pad_rt_hold_until[4];
 static uint16_t g_pad_prev_btns[4];
 static uint8_t  g_pad_prev_lt[4];
 static uint8_t  g_pad_prev_rt[4];
+
+/* Safe-area HUD insets (ratios of drawable w/h) + user extra inward pad */
+static float  g_safe_left_ratio   = 0.0f;
+static float  g_safe_right_ratio  = 0.0f;
+static float  g_safe_top_ratio    = 0.0f;
+static float  g_safe_bottom_ratio = 0.0f;
+static int    g_hud_safe_enabled  = 1;
+static float  g_hud_extra_px      = 8.0f;
+
+/* Pending discrete events drained on the engine thread inside isaac_input_poll_js */
+#define ISAAC_EVQ_CAP 128u
+typedef struct {
+    int32_t kind; /* 1=key, 2=mouse_move, 3=mouse_btn */
+    int32_t a, b, c;
+} isaac_input_ev_t;
+static isaac_input_ev_t g_evq[ISAAC_EVQ_CAP];
+static unsigned g_evq_head = 0u, g_evq_count = 0u;
+
+/* Pending canvas tap for Stardew-style Lua ModConfigMenu / DSS hit-testing */
+static double   g_canvas_tap_nx = 0.5;
+static double   g_canvas_tap_ny = 0.5;
+static int      g_canvas_tap_pending = 0;
+
+/* Queued multi-step menu navigation pulses (spaced cleanly across ticks) */
+static int      g_step_vk = 0;
+static int      g_step_remaining = 0;
+static int      g_step_wait_frames = 0;
 #if !defined(_WIN32)
 static pthread_mutex_t g_input_mtx = PTHREAD_MUTEX_INITIALIZER;
 #  define INPUT_LOCK()   pthread_mutex_lock(&g_input_mtx)
@@ -754,11 +990,169 @@ void isaac_native_pump_keys(void) {
     }
 }
 
+__attribute__((weak)) void isaac_ios_get_drawable_size(int *dw, int *dh) {
+    if (dw) *dw = 0;
+    if (dh) *dh = 0;
+}
+
+__attribute__((weak)) int isaac_guest_menu_state(void) { return 0; }
+__attribute__((weak)) void isaac_guest_handle_screen_tap(double nx, double ny, int phase) {
+    (void)nx; (void)ny; (void)phase;
+}
+
+static void evq_push_locked(int32_t kind, int32_t a, int32_t b, int32_t c) {
+    if (g_evq_count >= ISAAC_EVQ_CAP) {
+        g_evq_head = (g_evq_head + 1u) % ISAAC_EVQ_CAP;
+        --g_evq_count;
+    }
+    isaac_input_ev_t *e = &g_evq[(g_evq_head + g_evq_count) % ISAAC_EVQ_CAP];
+    e->kind = kind;
+    e->a = a;
+    e->b = b;
+    e->c = c;
+    ++g_evq_count;
+}
+
+void isaac_native_set_safe_insets(float left_r, float right_r, float top_r, float bottom_r) {
+    INPUT_LOCK();
+    g_safe_left_ratio   = left_r   < 0.0f ? 0.0f : (left_r   > 0.25f ? 0.25f : left_r);
+    g_safe_right_ratio  = right_r  < 0.0f ? 0.0f : (right_r  > 0.25f ? 0.25f : right_r);
+    g_safe_top_ratio    = top_r    < 0.0f ? 0.0f : (top_r    > 0.25f ? 0.25f : top_r);
+    g_safe_bottom_ratio = bottom_r < 0.0f ? 0.0f : (bottom_r > 0.25f ? 0.25f : bottom_r);
+    INPUT_UNLOCK();
+}
+
+void isaac_native_set_hud_pad(int enabled, float extra_px) {
+    INPUT_LOCK();
+    g_hud_safe_enabled = enabled ? 1 : 0;
+    g_hud_extra_px     = extra_px < 0.0f ? 0.0f : (extra_px > 60.0f ? 60.0f : extra_px);
+    INPUT_UNLOCK();
+}
+
+void isaac_native_get_hud_pad(float *left_r, float *right_r, float *top_r, float *bottom_r,
+                              int *enabled, float *extra_px) {
+    INPUT_LOCK();
+    if (left_r)   *left_r   = g_safe_left_ratio;
+    if (right_r)  *right_r  = g_safe_right_ratio;
+    if (top_r)    *top_r    = g_safe_top_ratio;
+    if (bottom_r) *bottom_r = g_safe_bottom_ratio;
+    if (enabled)  *enabled  = g_hud_safe_enabled;
+    if (extra_px) *extra_px = g_hud_extra_px;
+    INPUT_UNLOCK();
+}
+
+void isaac_native_pulse_key(int vk) {
+    if (vk <= 0 || vk >= 512) return;
+    double now = input_now_ms();
+    INPUT_LOCK();
+    if (g_keys[vk]) {
+        evq_push_locked(1, (int32_t)vk, 0, 0);
+    }
+    g_key_hold[vk] = ISAAC_TAP_LATCH_FRAMES;
+    g_key_hold_until[vk] = now + ISAAC_TAP_LATCH_MS;
+    g_keys[vk] = 0u;
+    INPUT_UNLOCK();
+}
+
+void isaac_native_schedule_steps(int vk, int count) {
+    if (vk <= 0 || vk >= 512 || count <= 0) return;
+    if (count > 12) count = 12;
+    INPUT_LOCK();
+    g_step_vk = vk;
+    g_step_remaining = count;
+    g_step_wait_frames = 0;
+    INPUT_UNLOCK();
+}
+
+void isaac_native_mouse_move_norm(double nx, double ny) {
+    if (nx < 0.0) nx = 0.0; else if (nx > 1.0) nx = 1.0;
+    if (ny < 0.0) ny = 0.0; else if (ny > 1.0) ny = 1.0;
+    int dw = 0, dh = 0;
+    isaac_ios_get_drawable_size(&dw, &dh);
+    if (dw <= 0 || dh <= 0) { dw = 1280; dh = 720; }
+    int32_t mx = (int32_t)(nx * (double)dw + 0.5);
+    int32_t my = (int32_t)(ny * (double)dh + 0.5);
+    INPUT_LOCK();
+    evq_push_locked(2, mx, my, 0);
+    INPUT_UNLOCK();
+}
+
+void isaac_native_mouse_button(int button, int down) {
+    INPUT_LOCK();
+    evq_push_locked(3, button ? 1 : 0, down ? 1 : 0, 0);
+    INPUT_UNLOCK();
+}
+
+void isaac_native_push_canvas_tap(double nx, double ny) {
+    if (nx < 0.0) nx = 0.0; else if (nx > 1.0) nx = 1.0;
+    if (ny < 0.0) ny = 0.0; else if (ny > 1.0) ny = 1.0;
+    INPUT_LOCK();
+    g_canvas_tap_nx = nx;
+    g_canvas_tap_ny = ny;
+    g_canvas_tap_pending = 1;
+    INPUT_UNLOCK();
+}
+
+int isaac_native_pop_canvas_tap(double *nx_out, double *ny_out) {
+    int ok = 0;
+    INPUT_LOCK();
+    if (g_canvas_tap_pending) {
+        if (nx_out) *nx_out = g_canvas_tap_nx;
+        if (ny_out) *ny_out = g_canvas_tap_ny;
+        g_canvas_tap_pending = 0;
+        ok = 1;
+    }
+    INPUT_UNLOCK();
+    return ok;
+}
+
+int isaac_native_get_menu_state(void) {
+    return isaac_guest_menu_state();
+}
+
+void isaac_native_screen_tap(double nx, double ny, int phase) {
+    isaac_guest_handle_screen_tap(nx, ny, phase);
+}
+
 /* Hooks called by host_shims_win.c and host_shims_xinput.c */
 int isaac_input_poll_js(int frame, int32_t *out) {
-    (void)frame; (void)out;
-    isaac_native_pump_keys();
-    return 0;
+    static int last_pump_frame = -1;
+    if (frame != last_pump_frame) {
+        last_pump_frame = frame;
+        int fire_step_vk = 0;
+        double now = input_now_ms();
+        INPUT_LOCK();
+        if (g_step_remaining > 0 && g_step_vk > 0 && g_step_vk < 512) {
+            if (g_step_wait_frames <= 0) {
+                fire_step_vk = g_step_vk;
+                --g_step_remaining;
+                g_step_wait_frames = 4; /* ~2 game ticks apart so every menu edge registers */
+                g_key_hold[fire_step_vk] = ISAAC_TAP_LATCH_FRAMES;
+                g_key_hold_until[fire_step_vk] = now + ISAAC_TAP_LATCH_MS;
+                g_keys[fire_step_vk] = 0u;
+            } else {
+                --g_step_wait_frames;
+            }
+        }
+        INPUT_UNLOCK();
+        isaac_native_pump_keys();
+    }
+    int has_ev = 0;
+    if (out) {
+        INPUT_LOCK();
+        if (g_evq_count > 0u) {
+            isaac_input_ev_t ev = g_evq[g_evq_head];
+            g_evq_head = (g_evq_head + 1u) % ISAAC_EVQ_CAP;
+            --g_evq_count;
+            out[0] = ev.kind;
+            out[1] = ev.a;
+            out[2] = ev.b;
+            out[3] = ev.c;
+            has_ev = 1;
+        }
+        INPUT_UNLOCK();
+    }
+    return has_ev;
 }
 
 int isaac_xinput_state_js(int slot, uint8_t *out) {

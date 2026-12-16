@@ -40,6 +40,13 @@ typedef void (*fn_isaac_native_set_rumble_cb)(void (*cb)(int, uint16_t, uint16_t
 typedef void (*fn_isaac_ios_attach_layer)(void *caeagl_layer_ptr);
 typedef void (*fn_isaac_ios_mark_surface_dirty)(void);
 typedef void (*fn_isaac_ios_set_target_fps)(int fps);
+typedef void (*fn_isaac_native_set_safe_insets)(float left_r, float right_r, float top_r, float bottom_r);
+typedef void (*fn_isaac_native_set_hud_pad)(int enabled, float extra_px);
+typedef void (*fn_isaac_native_pulse_key)(int vk);
+typedef void (*fn_isaac_native_mouse_move_norm)(double nx, double ny);
+typedef void (*fn_isaac_native_mouse_button)(int button, int down);
+typedef int  (*fn_isaac_native_get_menu_state)(void);
+typedef void (*fn_isaac_native_screen_tap)(double nx, double ny, int phase);
 typedef void (*fn_isaac_coop_set_nickname)(const char *name);
 typedef void (*fn_isaac_coop_set_relay)(const char *host, uint16_t port, const char *room_code);
 typedef int  (*fn_isaac_coop_get_status)(char *buf, int cap);
@@ -60,6 +67,13 @@ struct HostAPI {
     fn_isaac_ios_attach_layer       attach_layer;
     fn_isaac_ios_mark_surface_dirty mark_surface_dirty;
     fn_isaac_ios_set_target_fps     set_target_fps;
+    fn_isaac_native_set_safe_insets set_safe_insets;
+    fn_isaac_native_set_hud_pad     set_hud_pad;
+    fn_isaac_native_pulse_key       pulse_key;
+    fn_isaac_native_mouse_move_norm mouse_move_norm;
+    fn_isaac_native_mouse_button    mouse_button;
+    fn_isaac_native_get_menu_state  get_menu_state;
+    fn_isaac_native_screen_tap      screen_tap;
     fn_isaac_coop_set_nickname      coop_set_nickname;
     fn_isaac_coop_set_relay         coop_set_relay;
     fn_isaac_coop_get_status        coop_get_status;
@@ -71,6 +85,9 @@ static void *g_host_handle = NULL;
 static void *g_lifted_handle = NULL;
 static void *g_pending_gl_layer = NULL;
 static int   g_pending_target_fps = 60;
+static float g_pending_safe_l = 0.0f, g_pending_safe_r = 0.0f, g_pending_safe_t = 0.0f, g_pending_safe_b = 0.0f;
+static int   g_pending_hud_pad_enabled = 1;
+static float g_pending_hud_extra_px = 8.0f;
 static std::atomic<bool> g_engine_running{false};
 static pthread_t g_engine_thread;
 static bool g_controller_monitor_started = false;
@@ -212,6 +229,12 @@ static void *engine_thread_entry(void *arg) {
         }
         if (g_host.set_target_fps) {
             g_host.set_target_fps(g_pending_target_fps);
+        }
+        if (g_host.set_safe_insets) {
+            g_host.set_safe_insets(g_pending_safe_l, g_pending_safe_r, g_pending_safe_t, g_pending_safe_b);
+        }
+        if (g_host.set_hud_pad) {
+            g_host.set_hud_pad(g_pending_hud_pad_enabled, g_pending_hud_extra_px);
         }
 
         set_stage("1/5 映射 512 MiB 内存与 isaac.segs.bin");
@@ -363,6 +386,19 @@ bool isaac_bridge_load_host_dylib(char *err_buf, int err_cap) {
             if (g_host.set_target_fps) {
                 g_host.set_target_fps(g_pending_target_fps);
             }
+            g_host.set_safe_insets = (fn_isaac_native_set_safe_insets)dlsym(h, "isaac_native_set_safe_insets");
+            g_host.set_hud_pad     = (fn_isaac_native_set_hud_pad)dlsym(h, "isaac_native_set_hud_pad");
+            g_host.pulse_key       = (fn_isaac_native_pulse_key)dlsym(h, "isaac_native_pulse_key");
+            g_host.mouse_move_norm = (fn_isaac_native_mouse_move_norm)dlsym(h, "isaac_native_mouse_move_norm");
+            g_host.mouse_button    = (fn_isaac_native_mouse_button)dlsym(h, "isaac_native_mouse_button");
+            g_host.get_menu_state  = (fn_isaac_native_get_menu_state)dlsym(h, "isaac_native_get_menu_state");
+            g_host.screen_tap      = (fn_isaac_native_screen_tap)dlsym(h, "isaac_native_screen_tap");
+            if (g_host.set_safe_insets) {
+                g_host.set_safe_insets(g_pending_safe_l, g_pending_safe_r, g_pending_safe_t, g_pending_safe_b);
+            }
+            if (g_host.set_hud_pad) {
+                g_host.set_hud_pad(g_pending_hud_pad_enabled, g_pending_hud_extra_px);
+            }
             fprintf(stderr, "[IsaacBridge] dlopen host OK: %s\n", cand.UTF8String);
             fflush(stderr);
             return true;
@@ -437,6 +473,44 @@ void isaac_bridge_mark_surface_dirty(void) {
 void isaac_bridge_set_target_fps(int fps) {
     g_pending_target_fps = fps;
     if (g_host.set_target_fps) g_host.set_target_fps(fps);
+}
+
+void isaac_bridge_set_safe_insets(float left_ratio, float right_ratio, float top_ratio, float bottom_ratio) {
+    g_pending_safe_l = left_ratio;
+    g_pending_safe_r = right_ratio;
+    g_pending_safe_t = top_ratio;
+    g_pending_safe_b = bottom_ratio;
+    if (g_host.set_safe_insets) {
+        g_host.set_safe_insets(left_ratio, right_ratio, top_ratio, bottom_ratio);
+    }
+}
+
+void isaac_bridge_set_hud_pad(bool enabled, float extra_px) {
+    g_pending_hud_pad_enabled = enabled ? 1 : 0;
+    g_pending_hud_extra_px = extra_px;
+    if (g_host.set_hud_pad) {
+        g_host.set_hud_pad(g_pending_hud_pad_enabled, extra_px);
+    }
+}
+
+void isaac_bridge_pulse_key(int vk) {
+    if (g_host.pulse_key) g_host.pulse_key(vk);
+}
+
+void isaac_bridge_mouse_move_norm(double nx, double ny) {
+    if (g_host.mouse_move_norm) g_host.mouse_move_norm(nx, ny);
+}
+
+void isaac_bridge_mouse_button(int button, bool down) {
+    if (g_host.mouse_button) g_host.mouse_button(button, down ? 1 : 0);
+}
+
+int isaac_bridge_get_menu_state(void) {
+    return g_host.get_menu_state ? g_host.get_menu_state() : 0;
+}
+
+void isaac_bridge_screen_tap(double nx, double ny, int phase) {
+    if (g_host.screen_tap) g_host.screen_tap(nx, ny, phase);
 }
 
 bool isaac_bridge_start_engine(const char *segs_path,
@@ -603,11 +677,32 @@ static CGFloat isaacDrawableScale(CGSize bounds) {
     }
 }
 
+- (void)isaacPushSafeAreaInsets {
+    CGSize sz = self.bounds.size;
+    if (sz.width < 100.0 || sz.height < 100.0) return;
+    UIEdgeInsets ins = self.safeAreaInsets;
+    UIEdgeInsets wIns = self.window ? self.window.safeAreaInsets : UIEdgeInsetsZero;
+    CGFloat l = fmax(ins.left, wIns.left);
+    CGFloat r = fmax(ins.right, wIns.right);
+    CGFloat t = fmax(ins.top, wIns.top);
+    CGFloat b = fmax(ins.bottom, wIns.bottom);
+    isaac_bridge_set_safe_insets((float)(fmax(0.0, l) / sz.width),
+                                 (float)(fmax(0.0, r) / sz.width),
+                                 (float)(fmax(0.0, t) / sz.height),
+                                 (float)(fmax(0.0, b) / sz.height));
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self isaacPushSafeAreaInsets];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat scale = isaacDrawableScale(self.bounds.size);
     self.contentScaleFactor = scale;
     self.layer.contentsScale = scale;
+    [self isaacPushSafeAreaInsets];
     isaac_bridge_mark_surface_dirty();
 }
 

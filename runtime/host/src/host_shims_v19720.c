@@ -5,6 +5,7 @@
 #include "shim_decls.h"
 
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -341,4 +342,248 @@ void imp_ole32__CoInitialize(CpuState *restrict cpu) {
 /* void CoUninitialize(void) */
 void imp_ole32__CoUninitialize(CpuState *restrict cpu) {
     cpu->EAX = 0u;
+}
+
+/* ------------------------------------------------------------------
+ * iOS Dynamic Island / Safe-Area HUD & Minimap Panel Shifting
+ * (shifts ONLY corner HUD & minimap panels inward — zero black bars)
+ * ------------------------------------------------------------------ */
+
+extern void isaac_native_get_hud_pad(float *left_r, float *right_r, float *top_r, float *bottom_r,
+                                     int *enabled, float *extra_px);
+extern int  isaac_native_get_frame_count(void);
+extern void isaac_native_pulse_key(int vk);
+extern void isaac_native_schedule_steps(int vk, int count);
+extern void isaac_native_push_canvas_tap(double nx, double ny);
+
+static inline float hud_u32_to_f32(uint32_t u) {
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+static inline uint32_t hud_f32_to_u32(float f) {
+    uint32_t u = 0u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+static inline void hud_add_guest_f32(uint32_t va, float delta) {
+    if (delta == 0.0f || !isaac_is_guest_va(va + 3u)) return;
+    float v = hud_u32_to_f32(isaac_r32(va)) + delta;
+    isaac_w32(va, hud_f32_to_u32(v));
+}
+
+static void isaac_hud_compute_shifts(float *left_dx, float *right_dx,
+                                     float *top_dy, float *bottom_dy) {
+    float ldx = 0.0f, rdx = 0.0f, tdy = 0.0f, bdy = 0.0f;
+    float lr = 0.0f, rr = 0.0f, tr = 0.0f, br = 0.0f, extra = 0.0f;
+    int enabled = 1;
+    isaac_native_get_hud_pad(&lr, &rr, &tr, &br, &enabled, &extra);
+    if (enabled) {
+        float sw = 480.0f, sh = 270.0f;
+        if (isaac_is_guest_va(0x00c9ee7cu + 3u)) {
+            float w = hud_u32_to_f32(isaac_r32(0x00c9ee7cu));
+            if (w >= 240.0f && w <= 1600.0f) sw = w;
+        }
+        if (isaac_is_guest_va(0x00c9f0d0u + 3u)) {
+            float h = hud_u32_to_f32(isaac_r32(0x00c9f0d0u));
+            if (h >= 160.0f && h <= 1200.0f) sh = h;
+        }
+        float hud_off = 0.0f;
+        uint32_t mgr = isaac_is_guest_va(0x00c9b194u + 3u) ? isaac_r32(0x00c9b194u) : 0u;
+        if (mgr && isaac_is_guest_va(mgr + 0x2a658u + 3u)) {
+            hud_off = hud_u32_to_f32(isaac_r32(mgr + 0x2a658u));
+            if (hud_off < 0.0f) hud_off = 0.0f;
+            if (hud_off > 1.0f) hud_off = 1.0f;
+        }
+        int wide_notch = (lr > 0.005f || rr > 0.005f || (sw / sh) > 1.88f);
+        float corner_floor = wide_notch ? 0.036f : 0.0f;
+        float eff_l = (lr > corner_floor) ? lr : corner_floor;
+        float eff_r = (rr > corner_floor) ? rr : corner_floor;
+        float user_pad = (wide_notch || tr > 0.005f || br > 0.005f) ? extra : 0.0f;
+
+        if (wide_notch || tr > 0.005f || br > 0.005f) {
+            float native_l = hud_off * 20.0f;
+            float native_r = hud_off * 24.0f;
+            float target_l = eff_l * sw + user_pad;
+            float target_r = eff_r * sw + user_pad;
+            ldx = (target_l > native_l) ? (target_l - native_l) : 0.0f;
+            rdx = (target_r > native_r) ? (target_r - native_r) : 0.0f;
+            if (ldx > 96.0f) ldx = 96.0f;
+            if (rdx > 96.0f) rdx = 96.0f;
+            if (tr > 0.005f) {
+                tdy = tr * sh;
+                if (tdy > 36.0f) tdy = 36.0f;
+            }
+            if (br > 0.005f) {
+                bdy = br * sh * 0.45f;
+                if (bdy > 18.0f) bdy = 18.0f;
+            }
+        }
+    }
+    if (left_dx)   *left_dx   = ldx;
+    if (right_dx)  *right_dx  = rdx;
+    if (top_dy)    *top_dy    = tdy;
+    if (bottom_dy) *bottom_dy = bdy;
+}
+
+void isaac_hud_apply_corner_shifts(CpuState *restrict cpu, uint32_t hud_va) {
+    (void)cpu;
+    if (!hud_va || !isaac_is_guest_va(hud_va + 0x5990u)) return;
+    float ldx = 0.0f, rdx = 0.0f, tdy = 0.0f, bdy = 0.0f;
+    isaac_hud_compute_shifts(&ldx, &rdx, &tdy, &bdy);
+    /* Left-side HUD anchors (+0x5934 TopLeft, +0x5944 BottomLeft, +0x5954/+0x5964 Co-op Left) */
+    hud_add_guest_f32(hud_va + 0x5934u,  ldx);
+    hud_add_guest_f32(hud_va + 0x5944u,  ldx);
+    hud_add_guest_f32(hud_va + 0x5954u,  ldx);
+    hud_add_guest_f32(hud_va + 0x5964u,  ldx);
+    /* Right-side HUD anchors (+0x593c TopRight, +0x594c BottomRight, +0x595c/+0x596c/+0x5974 Co-op Right) */
+    hud_add_guest_f32(hud_va + 0x593cu, -rdx);
+    hud_add_guest_f32(hud_va + 0x594cu, -rdx);
+    hud_add_guest_f32(hud_va + 0x595cu, -rdx);
+    hud_add_guest_f32(hud_va + 0x596cu, -rdx);
+    hud_add_guest_f32(hud_va + 0x5974u, -rdx);
+    /* Top Y anchors */
+    hud_add_guest_f32(hud_va + 0x5938u,  tdy);
+    hud_add_guest_f32(hud_va + 0x5940u,  tdy);
+    hud_add_guest_f32(hud_va + 0x5958u,  tdy);
+    hud_add_guest_f32(hud_va + 0x5960u,  tdy);
+    /* Bottom Y anchors */
+    hud_add_guest_f32(hud_va + 0x5948u, -bdy);
+    hud_add_guest_f32(hud_va + 0x5950u, -bdy);
+    hud_add_guest_f32(hud_va + 0x5968u, -bdy);
+    hud_add_guest_f32(hud_va + 0x5970u, -bdy);
+    hud_add_guest_f32(hud_va + 0x5978u, -bdy);
+}
+
+uint32_t isaac_hud_minimap_add_x_bits(uint32_t bits) {
+    float rdx = 0.0f;
+    isaac_hud_compute_shifts(NULL, &rdx, NULL, NULL);
+    return hud_f32_to_u32(hud_u32_to_f32(bits) - rdx);
+}
+
+uint32_t isaac_hud_minimap_add_y_bits(uint32_t bits) {
+    float tdy = 0.0f;
+    isaac_hud_compute_shifts(NULL, NULL, &tdy, NULL);
+    return hud_f32_to_u32(hud_u32_to_f32(bits) + tdy);
+}
+
+/* ------------------------------------------------------------------
+ * Stardew-style Direct Screen Tap & Menu Navigation Support
+ * ------------------------------------------------------------------ */
+
+static atomic_int  g_menu_last_frame = -100;
+static atomic_uint g_menu_last_id = 0u;
+static atomic_int  g_lua_menu_open = 0;
+
+void isaac_note_menu_frame(uint32_t menu_id) {
+    int fc = isaac_native_get_frame_count();
+    atomic_store_explicit(&g_menu_last_frame, fc, memory_order_relaxed);
+    atomic_store_explicit(&g_menu_last_id, menu_id, memory_order_relaxed);
+}
+
+void isaac_guest_set_lua_menu_open(int open) {
+    atomic_store_explicit(&g_lua_menu_open, open ? 1 : 0, memory_order_relaxed);
+}
+
+int isaac_guest_menu_state(void) {
+    int state = 0;
+    int fc = isaac_native_get_frame_count();
+    int mfc = atomic_load_explicit(&g_menu_last_frame, memory_order_relaxed);
+    if (mfc >= fc - 2) state |= 1;
+    if (isaac_is_guest_va(0x00c9a5f8u + 3u)) {
+        uint32_t game = isaac_r32(0x00c9a5f8u);
+        if (game && isaac_is_guest_va(game + 0x265f8u)) {
+            uint32_t pause_bits = isaac_r32(game + 0x26560u);
+            if ((pause_bits & 4u) != 0u) state |= 2;
+        }
+    }
+    if (atomic_load_explicit(&g_lua_menu_open, memory_order_relaxed)) state |= 4;
+    return state;
+}
+
+void isaac_guest_handle_screen_tap(double nx, double ny, int phase) {
+    if (phase == 1) { isaac_native_pulse_key(0x26); return; } /* VK_UP */
+    if (phase == 2) { isaac_native_pulse_key(0x28); return; } /* VK_DOWN */
+    if (phase == 3) { isaac_native_pulse_key(0x25); return; } /* VK_LEFT */
+    if (phase == 4) { isaac_native_pulse_key(0x27); return; } /* VK_RIGHT */
+    if (phase == 5) { isaac_native_pulse_key(0x1B); return; } /* VK_ESCAPE */
+
+    if (phase != 0) return;
+    isaac_native_push_canvas_tap(nx, ny);
+
+    int state = isaac_guest_menu_state();
+    /* ModConfigMenu / DeadSeaScrolls handles pixel taps directly inside touch_menu.lua */
+    if ((state & 4) != 0) return;
+    if ((state & 3) == 0) return;
+
+    /* Corner Back zone (top-left) on frontend/pause menus */
+    if (nx < 0.14 && ny < 0.22) {
+        isaac_native_pulse_key(0x1B);
+        return;
+    }
+
+    uint32_t menu_id = atomic_load_explicit(&g_menu_last_id, memory_order_relaxed);
+    uint32_t mgr = ((state & 1) && isaac_is_guest_va(0x00c9b9a4u + 3u)) ? isaac_r32(0x00c9b9a4u) : 0u;
+
+    if ((state & 1) && mgr) {
+        if (menu_id == 1u) {
+            /* Menu_Title: tap anywhere starts to Save Select */
+            isaac_native_pulse_key(0x20);
+            return;
+        }
+        if (menu_id == 2u && isaac_is_guest_va(mgr + 0x2f4u + 7u)) {
+            /* Menu_Save: 3 horizontal save slots; tap slot to focus or confirm if already focused */
+            uint32_t cur = isaac_r32(mgr + 0x2f4u + 4u);
+            int target = (nx < 0.36) ? 0 : ((nx > 0.64) ? 2 : 1);
+            if (cur <= 2u && ny >= 0.22 && ny <= 0.85) {
+                if ((int)cur == target) {
+                    isaac_native_pulse_key(0x0D);
+                } else if (target > (int)cur) {
+                    isaac_native_schedule_steps(0x27, target - (int)cur);
+                } else {
+                    isaac_native_schedule_steps(0x25, (int)cur - target);
+                }
+                return;
+            }
+        }
+        if (menu_id == 3u && isaac_is_guest_va(mgr + 0xb90u + 7u)) {
+            /* Menu_Game (Main Menu): vertical menu rows in center column */
+            uint32_t cur = isaac_r32(mgr + 0xb90u + 4u);
+            if (cur <= 6u && nx >= 0.22 && nx <= 0.78 && ny >= 0.16 && ny <= 0.86) {
+                int target = (int)((ny - 0.18) / 0.11);
+                if (target < 0) target = 0;
+                if (target > 5) target = 5;
+                if (target == (int)cur) {
+                    isaac_native_pulse_key(0x0D);
+                } else if (target > (int)cur) {
+                    isaac_native_schedule_steps(0x28, target - (int)cur);
+                } else {
+                    isaac_native_schedule_steps(0x26, (int)cur - target);
+                }
+                return;
+            }
+        }
+        if (menu_id == 4u) {
+            /* Menu_Character: left/right carousel + center confirm */
+            if (nx < 0.35) { isaac_native_pulse_key(0x25); return; }
+            if (nx > 0.65) { isaac_native_pulse_key(0x27); return; }
+            isaac_native_pulse_key(0x0D);
+            return;
+        }
+    }
+
+    /* Universal fallback for Menu_Options, Menu_Mods, Menu_Challenge, PauseScreen */
+    if (nx < 0.30 && ny >= 0.24 && ny <= 0.78) {
+        isaac_native_pulse_key(0x25); /* VK_LEFT (adjust option / prev tab) */
+    } else if (nx > 0.70 && ny >= 0.24 && ny <= 0.78) {
+        isaac_native_pulse_key(0x27); /* VK_RIGHT (adjust option / next tab) */
+    } else if (ny < 0.36) {
+        isaac_native_pulse_key(0x26); /* VK_UP */
+    } else if (ny > 0.68) {
+        isaac_native_pulse_key(0x28); /* VK_DOWN */
+    } else {
+        isaac_native_pulse_key(0x0D); /* VK_RETURN (confirm / toggle mod) */
+    }
 }
